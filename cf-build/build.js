@@ -253,6 +253,16 @@ function monthlyOf(list, jyNow, jmNow, activeFrom, history) {
   return out;
 }
 
+const busy = (e) => /overloaded|too many resources|D1_ERROR.*(reset|timeout|unavailable)|Network connection lost/i.test(String(e && e.message));
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+async function calm(fn) {
+  const waits = [2000, 5000, 10000, 20000, 30000];
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) { if (!busy(e) || i >= waits.length) throw e; await pause(waits[i]); }
+  }
+}
+
 async function fillText(db, listings) {
   const bySrc = new Map();
   for (const l of listings) {
@@ -264,10 +274,11 @@ async function fillText(db, listings) {
       const part = list.slice(i, i + 1000);
       const at = new Map(part.map((l) => [String(l.t), l]));
       try {
-        const { results } = await db.prepare(`
+        const { results } = await calm(() => db.prepare(`
           SELECT source_id, substr(title, 1, 70) AS title, url, substr(address, 1, 80) AS address, features
           FROM listings WHERE source = ? AND source_id IN (SELECT value FROM json_each(?))`)
-          .bind(src, JSON.stringify([...at.keys()].flatMap((k) => (/^\d{1,15}$/.test(k) ? [k, Number(k)] : [k])))).all();
+          .bind(src, JSON.stringify([...at.keys()].flatMap((k) => (/^\d{1,15}$/.test(k) ? [k, Number(k)] : [k])))).all());
+        await pause(200);
         for (const r of results) {
           const l = at.get(String(r.source_id));
           if (!l) continue;
@@ -354,7 +365,7 @@ export async function build(env, log = [], from = 0, self = null) {
            ${hasRemoved ? "removed_at" : "NULL"} AS removed
     FROM listings
     WHERE price_toman IS NOT NULL AND price_toman > 0
-      AND city IN (${sliceCities.map(() => "?").join(",")})
+      AND city = ?
       ${hasLastSeen ? "AND COALESCE(last_seen, substr(scraped_at, 1, 10)) >= '2026-07-01'" : ""}`;
   const pool = new Map();
   const I = (v) => {
@@ -372,19 +383,27 @@ export async function build(env, log = [], from = 0, self = null) {
     eff: I(r.eff), first_posted: I(r.first_posted), removed: I(r.removed),
   });
   const all = { results: [] };
-  if (sliceCities.length === 1 && SOLO_CITIES.has(sliceCities[0])) {
-    const PAGE = 20000;
+  const PAGE = 5000;
+  for (const c of sliceCities) {
     let last = 0;
     for (;;) {
-      const page = await db.prepare(baseSql + " AND rowid > ? ORDER BY rowid LIMIT " + PAGE)
-        .bind(...sliceCities, last).all();
+      const page = await calm(() => db.prepare(baseSql + " AND price_m2 IS NULL AND rowid > ? ORDER BY rowid LIMIT " + PAGE)
+        .bind(c, last).all());
       for (const r of page.results) all.results.push(lean(r));
+      await pause(150);
       if (page.results.length < PAGE) break;
       last = page.results[page.results.length - 1].rid;
     }
-  } else {
-    const page = await db.prepare(baseSql).bind(...sliceCities).all();
-    for (const r of page.results) all.results.push(lean(r));
+    let lp = -1, lr = 0;
+    for (;;) {
+      const page = await calm(() => db.prepare(baseSql + " AND (price_m2, rowid) > (?, ?) ORDER BY price_m2, rowid LIMIT " + PAGE)
+        .bind(c, lp, lr).all());
+      for (const r of page.results) all.results.push(lean(r));
+      await pause(150);
+      if (page.results.length < PAGE) break;
+      const z = page.results[page.results.length - 1];
+      lp = z.price_m2; lr = z.rid;
+    }
   }
   pool.clear();
 
@@ -396,11 +415,16 @@ export async function build(env, log = [], from = 0, self = null) {
   const priceHistory = new Map();
   if (hasPriceHistory) {
     try {
-      const ph = await db.prepare(`
-        SELECT h.source_id, h.day, h.price_toman FROM price_history h
-        JOIN listings l ON l.source = h.source AND l.source_id = h.source_id
-        WHERE l.city IN (${sliceCities.map(() => "?").join(",")})
-        ORDER BY h.day`).bind(...sliceCities).all();
+      const ph = { results: [] };
+      for (const c of sliceCities) {
+        const part = await calm(() => db.prepare(`
+          SELECT h.source_id, h.day, h.price_toman FROM price_history h
+          JOIN listings l ON l.source = h.source AND l.source_id = h.source_id
+          WHERE l.city = ?
+          ORDER BY h.day`).bind(c).all());
+        for (const r of part.results) ph.results.push(r);
+        await pause(200);
+      }
       for (const r of ph.results) {
         const k = r.day.startsWith("0000") ? -1 : jKey(r.day);
         if (k == null) continue;
@@ -907,7 +931,7 @@ export async function build(env, log = [], from = 0, self = null) {
   // record the day's measurements before writing any files — the history is
   // the part that cannot be recreated
   for (let i = 0; i < snapshots.length; i += 100) {
-    await db.batch(snapshots.slice(i, i + 100));
+    await calm(() => db.batch(snapshots.slice(i, i + 100)));
   }
   log.push(`${snapshots.length} snapshots recorded for ${today}`);
 
