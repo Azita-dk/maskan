@@ -202,6 +202,7 @@ export default {
       const t = (st.cities || []).find((c) => c.name === "تهران") || {};
       return new Response(JSON.stringify({
         stats_generated: st.generated, cities: (st.cities || []).length, tehran_ads: t.n,
+        tehran_built: t.built, tehran_newest_ad: t.newest,
         build: { day: bi.day, next: bi.next, started: bi.started, startedAt: bi.startedAt, lastError: bi.lastError },
       }, null, 1), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
     }
