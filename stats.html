@@ -225,7 +225,7 @@ function drawKpis(){
       d: fresh ? `<b class="new">+${FA(fresh)}</b> آگهی در ۷ روز گذشته` : `در ${esc(scope)}`,
       series: mon.map(m => m.n), color: '#3B82C4' }) +
     kpi3({ k: chLabel, icon: KPI_ICON.change, v: change === '—' ? '—' : `<bdi dir="ltr">${change}</bdi>`, cls,
-      d: mc ? `از ${jMonthLabel(mc.from)} تا ${jMonthLabel(mc.to)}` : 'هنوز دو ماه کامل داده نیست',
+      d: mc ? `از ${jMonthLabel(mc.from)} تا ${jMonthLabel(mc.to)}${mc.partial ? " (تا امروز)" : ""}` : 'هنوز دو ماه کامل داده نیست',
       series: mon.map(m => m.v), color: '#20A779' }) +
     kpi3({ k: 'اعتبار این رقم', icon: KPI_ICON.conf, v: confBadge(count), cls: 'conf-v',
       d: `بر پایه ${FA(count)} آگهی — <a href="about.html" style="color:var(--green);font-weight:700">روش کار</a>` });
@@ -562,13 +562,13 @@ function drawCmpPicker(){
 function monthlyChange(){
   const m = monthlySeries(mainHood());
   const nowKey = jMonthKey(new Date().toISOString().slice(0, 10));
-  const keys = [...m.keys()].filter(k => m.get(k).v != null && k < nowKey && k >= collectStart())
+  const keys = [...m.keys()].filter(k => m.get(k).v != null && k <= nowKey && k >= collectStart())
     .sort((a, b) => a - b);
   if (keys.length < 2) return null;
   const a = keys[0], b = keys[keys.length - 1];
   const va = m.get(a).v, vb = m.get(b).v;
   if (!va) return null;
-  return { pct: (vb - va) / va * 100, from: a, to: b, months: b - a };
+  return { pct: (vb - va) / va * 100, from: a, to: b, months: b - a, partial: b === nowKey };
 }
 
 function lineChartOptions(months, fmt, extraY, showLegend){

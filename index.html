@@ -465,7 +465,7 @@ function changeKpi(){
     label,
     text: (c.pct >= 0 ? '+' : '\u2212') + FA1(Math.abs(c.pct)) + '\u066A',
     cls: c.pct >= 0 ? 'up' : 'down',
-    sub: `از ${jMonthLabel(c.from)} تا ${jMonthLabel(c.to)}`,
+    sub: `از ${jMonthLabel(c.from)} تا ${jMonthLabel(c.to)}${c.partial ? ' (تا امروز)' : ''}`,
   };
 }
 
@@ -1387,13 +1387,13 @@ function drawCmpPicker(){
 function monthlyChange(){
   const m = monthlySeries(mainHood());
   const nowKey = jMonthKey(new Date().toISOString().slice(0, 10));
-  const keys = [...m.keys()].filter(k => m.get(k).v != null && k < nowKey && k >= collectStart())
+  const keys = [...m.keys()].filter(k => m.get(k).v != null && k <= nowKey && k >= collectStart())
     .sort((a, b) => a - b);
   if (keys.length < 2) return null;
   const a = keys[0], b = keys[keys.length - 1];
   const va = m.get(a).v, vb = m.get(b).v;
   if (!va) return null;
-  return { pct: (vb - va) / va * 100, from: a, to: b, months: b - a };
+  return { pct: (vb - va) / va * 100, from: a, to: b, months: b - a, partial: b === nowKey };
 }
 
 function lineChartOptions(months, fmt, extraY, showLegend){
