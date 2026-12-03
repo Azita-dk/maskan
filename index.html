@@ -521,7 +521,7 @@ function drawKpis(){
     card({ k: 'میانه قیمت هر متر', scope: esc(scope) + (filtered ? ' · با فیلتر' : ''),
       v: med === null ? '—' : FA1(med), unit: 'میلیون تومان',
       icon: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
-      d: chg.text !== '—' ? `<b class="${chg.cls}" dir="ltr">${chg.text}</b> ${chg.sub}` : 'هنوز دو ماه کامل داده نیست',
+      d: 'میانه آگهی‌های فعال',
       series: mon.map(m => m.v), color: '#16915F' }) +
     card({ k: 'تعداد آگهی‌های فعال', v: FA(count), unit: approx ? 'حدود' : '',
       icon: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/>',
