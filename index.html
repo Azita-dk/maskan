@@ -516,9 +516,25 @@ function drawKpis(){
       <div class="d">${o.d || '&nbsp;'}</div>
       ${spark(o.series, o.color)}
     </div>`;
+  const c = monthlyChange();
+  const pct = (h) => {
+    if (!c) return null;
+    const m = monthlySeries(h);
+    const va = m.get(c.from) && m.get(c.from).v, vb = m.get(c.to) && m.get(c.to).v;
+    return va && vb ? (vb - va) / va * 100 : null;
+  };
+  const fmt = (p) => p == null ? '<span class="chg-na">داده کافی نیست</span>'
+    : `<b class="${p >= 0 ? 'up' : 'down'}"><bdi dir="ltr">${(p >= 0 ? '+' : '\u2212') + FA1(Math.abs(p)) + '\u066A'}</bdi></b>`;
+  const cmp = cmpList();
+  const chips = cmp.length && c
+    ? `<div class="chg-list">` +
+      [[mainHood(), mainHood() || CITY.name, 0], ...cmp.map((h, i) => [h, h, i + 1])]
+        .map(([h, name, i]) => `<span class="chg-chip"><i style="background:${LINE_COLORS[i % LINE_COLORS.length]}"></i>${esc(name)} ${fmt(pct(h))}</span>`).join('') +
+      `</div>`
+    : '';
   document.getElementById('kpis').innerHTML = chg.text === '—'
     ? `<span class="chg-k">${chg.label}</span><span class="chg-d">${chg.pick}</span>`
-    : `<span class="chg-k">${chg.label}</span><b class="chg-v ${chg.cls}"><bdi dir="ltr">${chg.text}</bdi></b><span class="chg-d">${chg.pick}</span>`;
+    : `<span class="chg-k">${chg.label}</span>${cmp.length ? '' : `<b class="chg-v ${chg.cls}"><bdi dir="ltr">${chg.text}</bdi></b>`}<span class="chg-d">${chg.pick}</span>${chips}`;
 }
 
 

@@ -1228,3 +1228,8 @@ html{scroll-padding-top:80px}
 .chgbar .chg-v.up{color:var(--rise)} .chgbar .chg-v.down{color:var(--fall)}
 .chgbar .chg-d{color:var(--muted)}
 .chgbar:empty{display:none}
+.chgbar .chg-list{flex-basis:100%;display:flex;flex-wrap:wrap;gap:8px}
+.chgbar .chg-chip{display:inline-flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--rule);border-radius:999px;padding:4px 10px;font-size:13.5px;color:var(--ink)}
+.chgbar .chg-chip i{width:9px;height:9px;border-radius:50%;display:inline-block}
+.chgbar .chg-chip b.up{color:var(--rise)} .chgbar .chg-chip b.down{color:var(--fall)}
+.chgbar .chg-na{color:var(--muted);font-size:12px}
