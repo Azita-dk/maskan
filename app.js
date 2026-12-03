@@ -500,8 +500,6 @@ function cityWideListings(){
 
 function activeFilterCount(){
   let n = 0;
-  if (S.prov !== DEFAULTS.prov) n++;   // kind is deliberately not counted:
-                                       // it always has a value
   if (S.min !== DEFAULTS.min || S.max !== DEFAULTS.max) n++;
   if (S.pmin !== DEFAULTS.pmin || S.pmax !== DEFAULTS.pmax) n++;
   if (S.mmin !== DEFAULTS.mmin || S.mmax !== DEFAULTS.mmax) n++;

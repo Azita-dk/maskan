@@ -1157,10 +1157,10 @@ const cmpList = () => (S.cmp ? S.cmp.split('|').filter(Boolean) : []);
    Boligsiden works this way: pick two areas and see them against each other.
    The picks live in the address, so a comparison can be sent to someone. */
 
-const trendFiltered = () => (activeFilterCount() - (S.prov ? 1 : 0)) > 0 || !!S.q;
+const trendFiltered = () => activeFilterCount() > 0 || !!S.q;
 
 function filterLabel(){
-  const n = activeFilterCount() - (S.prov ? 1 : 0) + (S.q ? 1 : 0);
+  const n = activeFilterCount() + (S.q ? 1 : 0);
   if (n === 1 && S.rooms !== 'all')
     return S.rooms === '0' ? 'بدون خواب' : `${FA(S.rooms)} خوابه`;
   return 'انتخاب شما';
