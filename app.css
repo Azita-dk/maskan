@@ -1222,3 +1222,9 @@ html{scroll-padding-top:80px}
 
 .chgpick{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;position:relative;z-index:2}
 .chgsel{font:inherit;font-size:13px;color:var(--ink);background:var(--card,#fff);border:1px solid var(--rule);border-radius:8px;padding:3px 6px;max-width:130px}
+.chgbar{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 12px;border-radius:12px;background:var(--green-pale);color:var(--ink);font-size:14px}
+.chgbar .chg-k{font-weight:700}
+.chgbar .chg-v{font-size:20px}
+.chgbar .chg-v.up{color:var(--rise)} .chgbar .chg-v.down{color:var(--fall)}
+.chgbar .chg-d{color:var(--muted)}
+.chgbar:empty{display:none}
