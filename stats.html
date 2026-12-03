@@ -225,7 +225,7 @@ function drawKpis(){
       d: fresh ? `<b class="new">+${FA(fresh)}</b> آگهی در ۷ روز گذشته` : `در ${esc(scope)}`,
       series: mon.map(m => m.n), color: '#3B82C4' }) +
     kpi3({ k: chLabel, icon: KPI_ICON.change, v: change === '—' ? '—' : `<bdi dir="ltr">${change}</bdi>`, cls,
-      d: mc ? `از ${jMonthLabel(mc.from)} تا ${jMonthLabel(mc.to)}${mc.partial ? " (تا امروز)" : ""}` : 'هنوز دو ماه کامل داده نیست',
+      d: mc ? chgPicker(mc) : 'هنوز دو ماه کامل داده نیست',
       series: mon.map(m => m.v), color: '#20A779' }) +
     kpi3({ k: 'اعتبار این رقم', icon: KPI_ICON.conf, v: confBadge(count), cls: 'conf-v',
       d: `بر پایه ${FA(count)} آگهی — <a href="about.html" style="color:var(--green);font-weight:700">روش کار</a>` });
@@ -559,17 +559,31 @@ function drawCmpPicker(){
   if (mb) mb.addEventListener('click', () => { hideMain = !hideMain; commit(); });
 }
 
+const CHG = { from: null, to: null };
 function monthlyChange(){
   const m = monthlySeries(mainHood());
   const nowKey = jMonthKey(new Date().toISOString().slice(0, 10));
   const keys = [...m.keys()].filter(k => m.get(k).v != null && k <= nowKey && k >= collectStart())
     .sort((a, b) => a - b);
   if (keys.length < 2) return null;
-  const a = keys[0], b = keys[keys.length - 1];
+  let a = keys.includes(CHG.from) ? CHG.from : keys[0];
+  let b = keys.includes(CHG.to) ? CHG.to : keys[keys.length - 1];
+  if (a >= b) { a = keys[0]; b = keys[keys.length - 1]; }
   const va = m.get(a).v, vb = m.get(b).v;
   if (!va) return null;
-  return { pct: (vb - va) / va * 100, from: a, to: b, months: b - a, partial: b === nowKey };
+  return { pct: (vb - va) / va * 100, from: a, to: b, months: b - a, partial: b === nowKey, keys, nowKey };
 }
+function chgPicker(c){
+  const opt = (k, sel, dis) => `<option value="${k}"${k === sel ? ' selected' : ''}${dis ? ' disabled' : ''}>${jMonthLabel(k)}${k === c.nowKey ? ' (تا امروز)' : ''}</option>`;
+  return `<span class="chgpick">از <select class="chgsel" data-end="from" aria-label="از ماه">${c.keys.map(k => opt(k, c.from, k >= c.to)).join('')}</select>
+    تا <select class="chgsel" data-end="to" aria-label="تا ماه">${c.keys.map(k => opt(k, c.to, k <= c.from)).join('')}</select></span>`;
+}
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (!t.classList || !t.classList.contains('chgsel')) return;
+  CHG[t.dataset.end] = +t.value;
+  drawKpis();
+});
 
 function lineChartOptions(months, fmt, extraY, showLegend){
   const axisFont = { family: 'Vazirmatn', size: 12 };

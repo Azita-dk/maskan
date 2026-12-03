@@ -458,7 +458,7 @@ function drawProvSummary(){
  */
 function changeKpi(){
   const c = monthlyChange();
-  if (!c) return { label:'تغییر قیمت', text:'—', cls:'', sub:'هنوز دو ماه کامل داده نیست' };
+  if (!c) return { label:'تغییر قیمت', text:'—', cls:'', sub:'هنوز دو ماه کامل داده نیست', pick:'هنوز دو ماه کامل داده نیست' };
   const label = c.months >= 12 ? 'تغییر سالانه' : c.months === 1 ? 'تغییر ماهانه'
               : `تغییر ${FA(c.months)} ماهه`;
   return {
@@ -466,6 +466,7 @@ function changeKpi(){
     text: (c.pct >= 0 ? '+' : '\u2212') + FA1(Math.abs(c.pct)) + '\u066A',
     cls: c.pct >= 0 ? 'up' : 'down',
     sub: `از ${jMonthLabel(c.from)} تا ${jMonthLabel(c.to)}${c.partial ? ' (تا امروز)' : ''}`,
+    pick: chgPicker(c),
   };
 }
 
@@ -528,7 +529,7 @@ function drawKpis(){
       series: mon.map(m => m.n), color: '#3B82C4' }) +
     card({ k: chg.label, v: chg.text === '—' ? '—' : `<bdi dir="ltr">${chg.text}</bdi>`, cls: chg.cls,
       icon: '<path d="M4 20V14M10 20V9M16 20v-6M3 20h18"/><path d="M4 10l6-5 4 3 6-5"/>',
-      d: chg.sub, series: mon.map(m => m.v), color: '#20A779' }) +
+      d: chg.pick, series: mon.map(m => m.v), color: '#20A779' }) +
     card({ k: 'محله‌های دارای داده', v: nHoods ? FA(nHoods) : '—',
       icon: '<path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
       d: `در ${esc(CITY.name)}، با دست‌کم ۵ آگهی`, series: [], color: '#7A5CC4' });
@@ -1384,17 +1385,31 @@ function drawCmpPicker(){
   if (mb) mb.addEventListener('click', () => { hideMain = !hideMain; commit(); });
 }
 
+const CHG = { from: null, to: null };
 function monthlyChange(){
   const m = monthlySeries(mainHood());
   const nowKey = jMonthKey(new Date().toISOString().slice(0, 10));
   const keys = [...m.keys()].filter(k => m.get(k).v != null && k <= nowKey && k >= collectStart())
     .sort((a, b) => a - b);
   if (keys.length < 2) return null;
-  const a = keys[0], b = keys[keys.length - 1];
+  let a = keys.includes(CHG.from) ? CHG.from : keys[0];
+  let b = keys.includes(CHG.to) ? CHG.to : keys[keys.length - 1];
+  if (a >= b) { a = keys[0]; b = keys[keys.length - 1]; }
   const va = m.get(a).v, vb = m.get(b).v;
   if (!va) return null;
-  return { pct: (vb - va) / va * 100, from: a, to: b, months: b - a, partial: b === nowKey };
+  return { pct: (vb - va) / va * 100, from: a, to: b, months: b - a, partial: b === nowKey, keys, nowKey };
 }
+function chgPicker(c){
+  const opt = (k, sel, dis) => `<option value="${k}"${k === sel ? ' selected' : ''}${dis ? ' disabled' : ''}>${jMonthLabel(k)}${k === c.nowKey ? ' (تا امروز)' : ''}</option>`;
+  return `<span class="chgpick">از <select class="chgsel" data-end="from" aria-label="از ماه">${c.keys.map(k => opt(k, c.from, k >= c.to)).join('')}</select>
+    تا <select class="chgsel" data-end="to" aria-label="تا ماه">${c.keys.map(k => opt(k, c.to, k <= c.from)).join('')}</select></span>`;
+}
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (!t.classList || !t.classList.contains('chgsel')) return;
+  CHG[t.dataset.end] = +t.value;
+  drawKpis();
+});
 
 function lineChartOptions(months, fmt, extraY, showLegend){
   const axisFont = { family: 'Vazirmatn', size: 12 };
