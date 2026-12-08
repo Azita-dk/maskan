@@ -230,13 +230,6 @@ table.cards td:first-child{white-space:normal;min-width:160px}
   </section>
 
   <section>
-    <div class="shead"><h2>محله‌های پرطرفدار</h2>
-      <a class="sh-all" href="#hoodGrid" id="popAll">مشاهده همه محله‌ها<span aria-hidden="true">←</span></a></div>
-    <p class="secsub" id="popSub">محله‌هایی که بیشترین آگهی را دارند، با میانه قیمت هر متر.</p>
-    <div class="cardrow" id="popHoods"></div>
-  </section>
-
-  <section>
     <div class="shead"><h2 id="adsHead">آگهی‌ها و نقشه</h2>
       <a href="ads.html" data-page="ads.html">صفحه کامل آگهی‌ها →</a></div>
   <div class="sidebyside mapads">
@@ -742,6 +735,7 @@ function drawOpps(){
 
 function drawPopHoods(){
   const box = document.getElementById('popHoods');
+  if (!box) return;
   const rows = allHoodStats().filter(r => r.hood && r.hood !== 'نامشخص' && r.med > 0);
   if (!rows.length) { box.innerHTML = ''; return; }
   const whole = !S.q && activeFilterCount() === 0;
@@ -1028,7 +1022,7 @@ function drawHoodMap(rows, sc){
     (pts.length < rows.length ? ' محله‌های بی‌مختصات فقط در «فهرست» هستند.' : '');
 }
 
-document.getElementById('popAll').addEventListener('click', e => {
+document.getElementById('popAll')?.addEventListener('click', e => {
   e.preventDefault();
   hoodView = 'list'; hoodShowAll = true;
   document.querySelectorAll('#hoodView button').forEach(x => x.classList.toggle('on', x.dataset.view === 'list'));
