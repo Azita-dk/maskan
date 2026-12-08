@@ -1739,6 +1739,9 @@ export default {
           headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" } });
       }
     }
+    if (url.pathname === "/hooddiag") {
+      try { return await hoodDiag(url, env); } catch (err) { return json({ error: String(err.message || err) }, 500); }
+    }
     if (url.pathname === "/ads") {
       try { return await adsApi(url, env); }
       catch (err) {
@@ -1765,6 +1768,61 @@ export default {
     return json({ routes: ["/run — rebuild now", "/data/stats.json"] });
   },
 };
+
+async function hoodDiag(url, env) {
+  const city = url.searchParams.get("city") || "تهران";
+  const q = url.searchParams.get("hood") || "";
+  const kind = url.searchParams.get("kind") || "apartment";
+  if (!q) return json({ error: "hood missing" }, 400);
+  const ck = `diag:${city}:${q}:${kind}`;
+  const hit = await env.SITE.get(ck);
+  if (hit) return new Response(hit, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+  const { results } = await calm(() => env.DB.prepare(`
+    SELECT source, source_id, hood, substr(title, 1, 60) AS title, price_toman, area_m2, price_m2,
+           posted_at, first_posted_at, last_seen, scraped_at, removed_at, checked_at, price_changed_at, dedupe_key
+    FROM listings
+    WHERE city = ? AND hood LIKE ? AND COALESCE(kind, 'apartment') = ? AND price_toman > 0`)
+    .bind(city, `%${q}%`, kind).all());
+  const today = new Date().toISOString().slice(0, 10);
+  const activeFrom = new Date(Date.now() - ACTIVE_DAYS * 864e5).toISOString().slice(0, 10);
+  const nowK = jKey(today);
+  const b = +(url.searchParams.get("b") || nowK - 1), a = +(url.searchParams.get("a") || b - 1);
+  const lab = (k) => `${Math.floor(k / 12)}-${(k % 12) + 1}`;
+  const med = (xs) => { const v = xs.filter((x) => x > 0).sort((x, y) => x - y); return v.length ? Math.round(v[Math.floor(v.length / 2)] / 1e5) / 10 : null; };
+  const ads = results.map((r) => {
+    const start = r.first_posted_at || r.posted_at;
+    const seen = String(r.last_seen || r.scraped_at || "").slice(0, 10);
+    const sK = start ? jKey(start) : null;
+    const eK = r.removed_at ? jKey(r.removed_at) : !seen || seen >= activeFrom ? nowK : jKey(seen);
+    const why = r.removed_at ? "removed" : !seen || seen >= activeFrom ? "active" : "not_seen_21d";
+    return { ...r, seen, sK, eK, why };
+  });
+  const on = (x, k) => x.sK != null && x.sK <= k && x.eK >= k;
+  const inA = ads.filter((x) => on(x, a)), inB = ads.filter((x) => on(x, b));
+  const left = inA.filter((x) => !on(x, b)), stayed = inA.filter((x) => on(x, b)), fresh = inB.filter((x) => !on(x, a));
+  const tally = (xs, f) => xs.reduce((o, x) => { const k = f(x); o[k] = (o[k] || 0) + 1; return o; }, {});
+  const keyCount = tally(ads.filter((x) => x.dedupe_key), (x) => x.dedupe_key);
+  const out = {
+    city, hood_like: q, kind, months: { a: lab(a), b: lab(b) }, rows: ads.length,
+    hoods: tally(ads, (x) => x.hood),
+    no_start_date: ads.filter((x) => x.sK == null).length,
+    month_a: { n: inA.length, median: med(inA.map((x) => x.price_m2)), by_source: tally(inA, (x) => x.source) },
+    month_b: { n: inB.length, median: med(inB.map((x) => x.price_m2)), by_source: tally(inB, (x) => x.source) },
+    left_after_a: { n: left.length, median: med(left.map((x) => x.price_m2)), by_source: tally(left, (x) => x.source),
+      reason: tally(left, (x) => x.why), last_seen_day: tally(left, (x) => x.seen),
+      checked: left.filter((x) => x.checked_at).length, posted_month: tally(left, (x) => lab(x.sK)) },
+    stayed: { n: stayed.length, median: med(stayed.map((x) => x.price_m2)) },
+    new_in_b: { n: fresh.length, median: med(fresh.map((x) => x.price_m2)), by_source: tally(fresh, (x) => x.source) },
+    duplicate_keys: Object.values(keyCount).filter((n) => n > 1).length,
+    sample_left: left.sort((x, y) => (x.price_m2 || 0) - (y.price_m2 || 0)).slice(0, 15).map((x) => ({
+      src: x.source, id: x.source_id, t: x.title, toman_m: Math.round(x.price_toman / 1e6), m2: x.area_m2,
+      ppm_m: x.price_m2 ? Math.round(x.price_m2 / 1e5) / 10 : null, posted: x.posted_at, first: x.first_posted_at,
+      seen: x.seen, removed: x.removed_at, checked: x.checked_at })),
+  };
+  const body = JSON.stringify(out, null, 1);
+  await env.SITE.put(ck, body, { expirationTtl: 1800 });
+  return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+}
 
 function json(o, status = 200) {
   return new Response(JSON.stringify(o, null, 2), {
