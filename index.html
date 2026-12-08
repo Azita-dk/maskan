@@ -544,21 +544,22 @@ function drawInsights(){
   const items = [];
   const ic = (d, c) => `<span class="ii" style="color:${c};background:color-mix(in srgb,${c} 14%,transparent)"><svg viewBox="0 0 24 24">${d}</svg></span>`;
   const hm = (CITY.hood_monthly || {})[S.kind] || {};
+  const nowK = jMonthKey(new Date().toISOString().slice(0, 10));
   const cands = [];
   for (const [hood, arr] of Object.entries(hm)) {
-    const a = (arr || []).filter(x => x[0] >= collectStart() && x[2] > 0 && x[1] >= 30);
+    const a = (arr || []).filter(x => x[0] >= collectStart() && x[0] < nowK && x[2] > 0 && x[1] >= 30);
     if (a.length < 2) continue;
     const [p, q] = a.slice(-2);
-    cands.push({ hood, pct: (q[2] - p[2]) / p[2] * 100, from: p[0], to: q[0] });
+    cands.push({ hood, pct: (q[2] - p[2]) / p[2] * 100, from: p[0], to: q[0], na: p[1], nb: q[1] });
   }
   cands.sort((x, y) => y.pct - x.pct);
   if (cands.length && cands[0].pct > 0) {
     const c = cands[0];
     items.push({ t: 'بیشترین رشد قیمت', c: '#16915F', i: '<path d="M4 17l6-6 4 4 6-7"/><path d="M14 8h6v6"/>',
       b: `میانه قیمت هر متر در <b>${esc(c.hood)}</b> از ${jMonthLabel(c.from)} تا ${jMonthLabel(c.to)} <b>${FA1(c.pct)}٪</b> بالا رفته است.`,
-      m: 'محله‌های با دست‌کم ۳۰ آگهی در هر دو ماه', hood: c.hood });
+      m: `${FA(c.na)} آگهی در ${jMonthLabel(c.from)} و ${FA(c.nb)} آگهی در ${jMonthLabel(c.to)}`, hood: c.hood });
   }
-  const mon = [...monthlyBase('').entries()].sort((x, y) => x[0] - y[0]);
+  const mon = [...monthlyBase('').entries()].filter(e => e[0] < nowK).sort((x, y) => x[0] - y[0]);
   if (mon.length >= 2) {
     const [[k1, a1], [k2, a2]] = mon.slice(-2);
     if (a1.n > 0 && a2.n > 0) {

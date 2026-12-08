@@ -238,7 +238,9 @@ function monthlyOf(list, jyNow, jmNow, activeFrom, history) {
       if (h && h.length && r.area_m2 > 0) {
         let pick = null;
         for (const e of h) if (e.k <= k) pick = e;
-        p = Math.round((pick || h[0]).price / r.area_m2);
+        const hp = Math.round((pick || h[0]).price / r.area_m2);
+        const bd = (BOUNDS[r.kind] || BOUNDS.apartment).m2;
+        if (hp >= bd[0] && hp <= bd[1]) p = hp;
       }
       if (!g.has(k)) g.set(k, []);
       g.get(k).push(p > 0 ? p : null);
