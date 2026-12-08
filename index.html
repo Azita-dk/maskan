@@ -550,6 +550,7 @@ function drawInsights(){
     const a = (arr || []).filter(x => x[0] >= collectStart() && x[0] < nowK && x[2] > 0 && x[1] >= 30);
     if (a.length < 2) continue;
     const [p, q] = a.slice(-2);
+    if (q[1] < p[1] * 0.75 || q[1] > p[1] / 0.75) continue;
     cands.push({ hood, pct: (q[2] - p[2]) / p[2] * 100, from: p[0], to: q[0], na: p[1], nb: q[1] });
   }
   cands.sort((x, y) => y.pct - x.pct);
