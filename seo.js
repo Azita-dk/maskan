@@ -206,7 +206,7 @@ export default {
         build: { day: bi.day, next: bi.next, started: bi.started, startedAt: bi.startedAt, lastError: bi.lastError },
       }, null, 1), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
     }
-    if (url.pathname === "/api/ads" || url.pathname === "/api/opps" || url.pathname === "/api/hooddiag") {
+    if (url.pathname === "/api/ads" || url.pathname === "/api/opps" || url.pathname === "/api/hooddiag" || url.pathname === "/api/audit") {
       const target = new URL(url.pathname.slice(4) + url.search, BUILD_URL);
       const init = { method: request.method, headers: { "content-type": request.headers.get("content-type") || "text/plain" },
         body: request.method === "POST" ? await request.text() : undefined };

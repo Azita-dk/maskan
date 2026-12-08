@@ -1037,12 +1037,12 @@ export async function scrapeChunk(env, log = []) {
       const firstCol = hasFirstPosted ? ", first_posted_at" : "";
       const firstVal = hasFirstPosted ? ",?" : "";
       const firstSet = hasFirstPosted
-        ? ", first_posted_at=COALESCE(listings.first_posted_at, excluded.first_posted_at)" : "";
+        ? ", first_posted_at=COALESCE(listings.first_posted_at, excluded.posted_at)" : "";
       const binds = [token, rowCity, rowHood, title.slice(0, 120),
                      `https://divar.ir/v/${token}`, price, area,
                      area ? Math.round(price / area) : null, rawText, key, today, kind, posted];
       if (hasLastSeen) binds.push(today);
-      if (hasFirstPosted) binds.push(posted);
+      if (hasFirstPosted) binds.push(posted || today);
 
       if (hasPriceHistory) {
         if (prev && prev.price !== Number(price) && prev.price * 10 !== Number(price)) {

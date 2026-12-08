@@ -218,15 +218,18 @@ function jKey(iso) {
    month of its first Divar date to the month it was last seen (or this
    month, while it is still up). In each month it carries the price it had
    by the end of that month. */
+function startOf(r) {
+  const ds = [r.first_posted, r.posted_at].filter(Boolean).map((d) => String(d).slice(0, 10)).sort();
+  return ds[0] || (r.seen ? String(r.seen).slice(0, 10) : null);
+}
+
 function monthlyOf(list, jyNow, jmNow, activeFrom, history) {
   const nowK = jyNow * 12 + jmNow - 1;
   const fromK = nowK - MONTHS_BACK + 1;
   const g = new Map();
   for (const r of list) {
     if (r.dup) continue;
-    const start = r.first_posted || r.posted_at;
-    if (!start) continue;
-    const sK = jKey(start);
+    const sK = jKey(startOf(r));
     if (sK == null) continue;
     const seen = String(r.seen || "").slice(0, 10);
     const eK = r.removed ? jKey(r.removed)
@@ -249,8 +252,7 @@ function monthlyOf(list, jyNow, jmNow, activeFrom, history) {
   const out = [];
   for (const [k, all] of [...g].sort((x, y) => x[0] - y[0])) {
     const vals = all.filter((v) => v > 0);
-    const kept = trimOutliers(vals);
-    out.push([k, all.length, kept.length ? Math.round(median(kept) / 1e5) / 10 : null]);
+    out.push([k, all.length, vals.length ? Math.round(median(vals) / 1e5) / 10 : null]);
   }
   return out;
 }
@@ -681,10 +683,9 @@ export async function build(env, log = [], from = 0, self = null) {
     for (const [key, members] of groups) {
       const hood = display.get(key);
       const priced = members.filter((m) => !m.dup && m.price_m2 > 0);
-      const kept = trimOutliers(priced.map((m) => m.price_m2));
+      const kept = priced.map((m) => m.price_m2);
       if (!kept.length) continue;
-      const keptSet = new Set(kept);
-      const inliers = priced.filter((m) => keptSet.has(m.price_m2));
+      const inliers = priced;
       const med = Math.round(median(kept) / 1e5) / 10;   // million toman, 1dp
 
       const pts = inliers.filter((m) => m.lat && m.lng);
@@ -832,7 +833,7 @@ export async function build(env, log = [], from = 0, self = null) {
     if (perKindHistory) {
       snapshots.push(db.prepare(
         "INSERT OR IGNORE INTO city_snapshots VALUES (?,?,?,?,?,?,?)")
-        .bind(city, kind, today, jy, jm, cityMed, rows.length));
+        .bind(city, kind, today, jy, jm, cityMed, rows.filter((r) => !r.dup).length));
     } else if (kind === "apartment") {
       snapshots.push(db.prepare(
         "INSERT OR IGNORE INTO city_snapshots VALUES (?,?,?,?,?,?)")
@@ -895,7 +896,7 @@ export async function build(env, log = [], from = 0, self = null) {
       }
       for (const r of byM) if (keep.has(r)) cityFile.listings.push(toListing(r));
     }
-    cityFile.byKind[kind] = { n: rows.length, median: cityMed,
+    cityFile.byKind[kind] = { n: rows.filter((r) => !r.dup).length, median: cityMed,
                               hoods: hoodRows.length,
                               shown: Math.min(rows.length, PER_KIND_CAP) };
    }   // end of kinds
@@ -1739,6 +1740,9 @@ export default {
           headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" } });
       }
     }
+    if (url.pathname === "/audit") {
+      try { return await auditApi(url, env); } catch (err) { return json({ error: String(err.message || err) }, 500); }
+    }
     if (url.pathname === "/hooddiag") {
       try { return await hoodDiag(url, env); } catch (err) { return json({ error: String(err.message || err) }, 500); }
     }
@@ -1769,12 +1773,53 @@ export default {
   },
 };
 
+async function auditApi(url, env) {
+  const ck = "audit:v1";
+  if (url.searchParams.get("fresh") !== "1") {
+    const hit = await env.SITE.get(ck);
+    if (hit) return new Response(hit, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+  }
+  const st = await env.SITE.get("data/stats.json", { type: "json" }) || {};
+  const shown = new Map((st.cities || []).map((c) => [c.name, c]));
+  const cities = (await env.DB.prepare(
+    "SELECT city FROM scrape_state WHERE source='divar' GROUP BY city ORDER BY MIN(rowid)").all()).results.map((r) => r.city);
+  const out = [];
+  for (const c of cities) {
+    const r = await calm(() => env.DB.prepare(`
+      SELECT COUNT(*) AS rows,
+        SUM(removed_at IS NULL AND COALESCE(last_seen, substr(scraped_at, 1, 10)) >= date('now', '-21 days')) AS active,
+        SUM(removed_at IS NULL AND COALESCE(last_seen, substr(scraped_at, 1, 10)) < date('now', '-21 days')) AS unseen_21d,
+        SUM(removed_at IS NULL AND COALESCE(last_seen, substr(scraped_at, 1, 10)) < date('now', '-21 days') AND checked_at IS NULL) AS unseen_never_checked,
+        SUM(removed_at >= date('now', '-30 days')) AS removed_30d,
+        SUM(first_posted_at IS NULL AND posted_at IS NULL) AS no_post_date,
+        SUM(removed_at IS NULL AND (hood IS NULL OR hood = '')) AS no_hood,
+        SUM(removed_at IS NULL AND price_m2 IS NULL) AS no_area,
+        SUM(source = 'sheypoor') AS sheypoor,
+        MAX(substr(COALESCE(last_seen, scraped_at), 1, 10)) AS last_seen_max,
+        MAX(substr(posted_at, 1, 10)) AS newest_post
+      FROM listings WHERE city = ? AND price_toman > 0
+        AND COALESCE(last_seen, substr(scraped_at, 1, 10)) >= '2026-07-01'`).bind(c).first());
+    const s = shown.get(c) || {};
+    out.push({ city: c, ...r, site_apartments: s.n ?? null, site_built: s.built || null });
+    await pause(150);
+  }
+  out.sort((a, b) => (b.unseen_never_checked || 0) - (a.unseen_never_checked || 0));
+  const tot = (k) => out.reduce((t, x) => t + (x[k] || 0), 0);
+  const body = JSON.stringify({ at: new Date().toISOString(), cities: out.length,
+    totals: { rows: tot("rows"), active: tot("active"), unseen_21d: tot("unseen_21d"),
+      unseen_never_checked: tot("unseen_never_checked"), removed_30d: tot("removed_30d"),
+      no_post_date: tot("no_post_date"), no_hood: tot("no_hood"), no_area: tot("no_area") },
+    by_city: out }, null, 1);
+  await env.SITE.put(ck, body, { expirationTtl: 21600 });
+  return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+}
+
 async function hoodDiag(url, env) {
   const city = url.searchParams.get("city") || "تهران";
   const q = url.searchParams.get("hood") || "";
   const kind = url.searchParams.get("kind") || "apartment";
   if (!q) return json({ error: "hood missing" }, 400);
-  const ck = `diag2:${city}:${q}:${kind}`;
+  const ck = `diag3:${city}:${q}:${kind}`;
   const hit = await env.SITE.get(ck);
   if (hit) return new Response(hit, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   const { results } = await calm(() => env.DB.prepare(`
@@ -1790,8 +1835,8 @@ async function hoodDiag(url, env) {
   const lab = (k) => `${Math.floor(k / 12)}-${(k % 12) + 1}`;
   const med = (xs) => { const v = xs.filter((x) => x > 0).sort((x, y) => x - y); return v.length ? Math.round(v[Math.floor(v.length / 2)] / 1e5) / 10 : null; };
   const ads = results.map((r) => {
-    const start = r.first_posted_at || r.posted_at;
     const seen = String(r.last_seen || r.scraped_at || "").slice(0, 10);
+    const start = startOf({ first_posted: r.first_posted_at, posted_at: r.posted_at, seen });
     const sK = start ? jKey(start) : null;
     const eK = r.removed_at ? jKey(r.removed_at) : !seen || seen >= activeFrom ? nowK : jKey(seen);
     const why = r.removed_at ? "removed" : !seen || seen >= activeFrom ? "active" : "not_seen_21d";
@@ -1805,9 +1850,8 @@ async function hoodDiag(url, env) {
   const out = {
     city, hood_like: q, kind, months: { a: lab(a), b: lab(b) }, rows: ads.length,
     hoods: tally(ads, (x) => x.hood),
-    no_start_date: ads.filter((x) => x.sK == null).length,
-    no_start_last_seen_month: tally(ads.filter((x) => x.sK == null), (x) => x.seen ? lab(jKey(x.seen)) : "none"),
-    no_start_removed: ads.filter((x) => x.sK == null && x.removed_at).length,
+    no_post_date: ads.filter((x) => !x.first_posted_at && !x.posted_at).length,
+    no_post_date_last_seen_month: tally(ads.filter((x) => !x.first_posted_at && !x.posted_at), (x) => x.seen ? lab(jKey(x.seen)) : "none"),
     month_a: { n: inA.length, median: med(inA.map((x) => x.price_m2)), by_source: tally(inA, (x) => x.source) },
     month_b: { n: inB.length, median: med(inB.map((x) => x.price_m2)), by_source: tally(inB, (x) => x.source) },
     left_after_a: { n: left.length, median: med(left.map((x) => x.price_m2)), by_source: tally(left, (x) => x.source),
