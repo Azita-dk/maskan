@@ -1774,7 +1774,7 @@ async function hoodDiag(url, env) {
   const q = url.searchParams.get("hood") || "";
   const kind = url.searchParams.get("kind") || "apartment";
   if (!q) return json({ error: "hood missing" }, 400);
-  const ck = `diag:${city}:${q}:${kind}`;
+  const ck = `diag2:${city}:${q}:${kind}`;
   const hit = await env.SITE.get(ck);
   if (hit) return new Response(hit, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   const { results } = await calm(() => env.DB.prepare(`
@@ -1806,6 +1806,8 @@ async function hoodDiag(url, env) {
     city, hood_like: q, kind, months: { a: lab(a), b: lab(b) }, rows: ads.length,
     hoods: tally(ads, (x) => x.hood),
     no_start_date: ads.filter((x) => x.sK == null).length,
+    no_start_last_seen_month: tally(ads.filter((x) => x.sK == null), (x) => x.seen ? lab(jKey(x.seen)) : "none"),
+    no_start_removed: ads.filter((x) => x.sK == null && x.removed_at).length,
     month_a: { n: inA.length, median: med(inA.map((x) => x.price_m2)), by_source: tally(inA, (x) => x.source) },
     month_b: { n: inB.length, median: med(inB.map((x) => x.price_m2)), by_source: tally(inB, (x) => x.source) },
     left_after_a: { n: left.length, median: med(left.map((x) => x.price_m2)), by_source: tally(left, (x) => x.source),

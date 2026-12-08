@@ -608,6 +608,24 @@ export async function recheckChunk(env) {
       ORDER BY last_seen ASC LIMIT ?`).bind(N).all()).results.map((r) => r.source_id),
   ])].slice(0, N + 20);
 
+  const controls = (await db.prepare(`
+      SELECT source_id FROM listings INDEXED BY idx_listings_stale
+      WHERE source = 'divar' AND removed_at IS NULL AND last_seen >= date('now', '-1 day')
+      ORDER BY last_seen DESC LIMIT 3`).all()).results.map((r) => r.source_id);
+  let cAlive = 0, cGone = 0;
+  for (const id of controls) {
+    try {
+      const res = await fetch(DETAIL + id, { headers: HEADERS });
+      if (res.status === 404 || res.status === 410) { cGone++; continue; }
+      if (res.ok) { if (REMOVED_RE.test(await res.text())) cGone++; else cAlive++; }
+    } catch (e) { /* inconclusive */ }
+    await sleep(RECHECK_PAUSE_MS);
+  }
+  if (controls.length && cAlive < 2) {
+    return { log: [`recheck: control ads seen today read ${cAlive} up / ${cGone} gone — ` +
+                   "Divar's answer can't be trusted right now, nothing checked"], checked: 0, removed: 0 };
+  }
+
   const gone = [], seen = [], bad = [];
   const codes = {};
   let ok = 0, failed = 0, limited = false;
@@ -625,7 +643,7 @@ export async function recheckChunk(env) {
     await sleep(RECHECK_PAUSE_MS);
   }
 
-  if (seen.length >= 20 && gone.length >= seen.length) {
+  if (!controls.length && seen.length >= 20 && gone.length >= seen.length) {
     return { log: [`recheck: all ${seen.length} looked removed — not believable, ` +
                    'nothing written. Divar may have changed its page; check /raw?token=…'],
              checked: seen.length, removed: 0 };
