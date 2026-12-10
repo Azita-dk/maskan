@@ -188,7 +188,7 @@ function monthLabels(n, jy, jm) {
  * the site never sees a half-built index.
  */
 const SLICE_DEFAULT = 8;
-const SOLO_CITIES = new Set(["تهران"]);
+const SOLO_CITIES = new Set(["تهران", "مشهد", "اندیشه", "کرج", "شیراز", "اصفهان", "تبریز", "اهواز"]);
 
 
 const ADDR_HOOD_MIN = 5;
@@ -388,12 +388,15 @@ export async function build(env, log = [], from = 0, self = null) {
   });
   const all = { results: [] };
   const PAGE = 5000;
+  const cityErr = {};
   for (const c of sliceCities) {
+   const got = [];
+   try {
     let last = 0;
     for (;;) {
       const page = await calm(() => db.prepare(baseSql + " AND price_m2 IS NULL AND rowid > ? ORDER BY rowid LIMIT " + PAGE)
         .bind(c, last).all());
-      for (const r of page.results) all.results.push(lean(r));
+      for (const r of page.results) got.push(lean(r));
       await pause(150);
       if (page.results.length < PAGE) break;
       last = page.results[page.results.length - 1].rid;
@@ -402,12 +405,17 @@ export async function build(env, log = [], from = 0, self = null) {
     for (;;) {
       const page = await calm(() => db.prepare(baseSql + " AND (price_m2, rowid) > (?, ?) ORDER BY price_m2, rowid LIMIT " + PAGE)
         .bind(c, lp, lr).all());
-      for (const r of page.results) all.results.push(lean(r));
+      for (const r of page.results) got.push(lean(r));
       await pause(150);
       if (page.results.length < PAGE) break;
       const z = page.results[page.results.length - 1];
       lp = z.price_m2; lr = z.rid;
     }
+    for (const r of got) all.results.push(r);
+   } catch (e) {
+    cityErr[c] = String(e.message || e).slice(0, 200);
+    log.push(`${c}: not read — ${cityErr[c]}`);
+   }
   }
   pool.clear();
 
@@ -635,6 +643,7 @@ export async function build(env, log = [], from = 0, self = null) {
   const more = nextFrom < everyCity.length;
 
   for (const [city, kinds] of slice) {
+   try {
     const cityFile = { name: city, rows: [], listings: [],
                        ours: {}, hood_hist: {}, byKind: {},
                        monthly: {}, hood_monthly: {}, _hm: {} };
@@ -927,9 +936,21 @@ export async function build(env, log = [], from = 0, self = null) {
                     built: new Date().toISOString() };
     const at = index.cities.findIndex((c) => c.name === city);
     if (at >= 0) index.cities[at] = entry; else index.cities.push(entry);
+   } catch (e) {
+    cityErr[city] = String(e.message || e).slice(0, 200);
+    log.push(`${city}: not built — ${cityErr[city]}`);
+   }
   }
+  try {
+    const prevErr = (await env.SITE.get("build:errors", { type: "json" })) || {};
+    for (const c of sliceCities) {
+      if (cityErr[c]) prevErr[c] = { at: new Date().toISOString(), error: cityErr[c] };
+      else if (byCity.has(c)) delete prevErr[c];
+    }
+    await env.SITE.put("build:errors", JSON.stringify(prevErr));
+  } catch (e) { /* the log still has it */ }
 
-  index.cities = index.cities.filter((c) => !sliceCities.includes(c.name) || byCity.has(c.name));
+  index.cities = index.cities.filter((c) => !sliceCities.includes(c.name) || byCity.has(c.name) || cityErr[c.name]);
 
   // record the day's measurements before writing any files — the history is
   // the part that cannot be recreated
@@ -1774,12 +1795,13 @@ export default {
 };
 
 async function auditApi(url, env) {
-  const ck = "audit:v1";
+  const ck = "audit:v2";
   if (url.searchParams.get("fresh") !== "1") {
     const hit = await env.SITE.get(ck);
     if (hit) return new Response(hit, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
   const st = await env.SITE.get("data/stats.json", { type: "json" }) || {};
+  const errs = (await env.SITE.get("build:errors", { type: "json" })) || {};
   const shown = new Map((st.cities || []).map((c) => [c.name, c]));
   const cities = (await env.DB.prepare(
     "SELECT city FROM scrape_state WHERE source='divar' GROUP BY city ORDER BY MIN(rowid)").all()).results.map((r) => r.city);
@@ -1791,6 +1813,7 @@ async function auditApi(url, env) {
         SUM(removed_at IS NULL AND COALESCE(last_seen, substr(scraped_at, 1, 10)) < date('now', '-21 days')) AS unseen_21d,
         SUM(removed_at IS NULL AND COALESCE(last_seen, substr(scraped_at, 1, 10)) < date('now', '-21 days') AND checked_at IS NULL) AS unseen_never_checked,
         SUM(removed_at >= date('now', '-30 days')) AS removed_30d,
+        SUM(removed_at >= date('now', '-1 day')) AS removed_1d,
         SUM(first_posted_at IS NULL AND posted_at IS NULL) AS no_post_date,
         SUM(removed_at IS NULL AND (hood IS NULL OR hood = '')) AS no_hood,
         SUM(removed_at IS NULL AND price_m2 IS NULL) AS no_area,
@@ -1800,16 +1823,17 @@ async function auditApi(url, env) {
       FROM listings WHERE city = ? AND price_toman > 0
         AND COALESCE(last_seen, substr(scraped_at, 1, 10)) >= '2026-07-01'`).bind(c).first());
     const s = shown.get(c) || {};
-    out.push({ city: c, ...r, site_apartments: s.n ?? null, site_built: s.built || null });
+    out.push({ city: c, ...r, site_apartments: s.n ?? null, site_built: s.built || null,
+      ...(errs[c] ? { build_error: errs[c] } : {}) });
     await pause(150);
   }
   out.sort((a, b) => (b.unseen_never_checked || 0) - (a.unseen_never_checked || 0));
   const tot = (k) => out.reduce((t, x) => t + (x[k] || 0), 0);
   const body = JSON.stringify({ at: new Date().toISOString(), cities: out.length,
     totals: { rows: tot("rows"), active: tot("active"), unseen_21d: tot("unseen_21d"),
-      unseen_never_checked: tot("unseen_never_checked"), removed_30d: tot("removed_30d"),
+      unseen_never_checked: tot("unseen_never_checked"), removed_30d: tot("removed_30d"), removed_1d: tot("removed_1d"),
       no_post_date: tot("no_post_date"), no_hood: tot("no_hood"), no_area: tot("no_area") },
-    by_city: out }, null, 1);
+    build_errors: errs, by_city: out }, null, 1);
   await env.SITE.put(ck, body, { expirationTtl: 21600 });
   return new Response(body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 }
