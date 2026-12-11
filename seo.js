@@ -196,14 +196,39 @@ export default {
       return new Response(body, { headers: { "content-type": "application/json; charset=utf-8",
         "cache-control": "public, max-age=60, must-revalidate" } });
     }
+    if (url.pathname === "/api/beacon" && request.method === "POST") {
+      if (request.cf && request.cf.country === "IR") {
+        try {
+          const b = JSON.parse((await request.text()).slice(0, 200));
+          const steps = ["stats", "city", "listings"], oks = { true: "ok", false: "fail", slow: "slow" };
+          const st = oks[String(b.ok)];
+          if (steps.includes(b.s) && st) {
+            const key = `beacon:${new Date().toISOString().slice(0, 10)}`;
+            const cur = (await env.SITE.get(key, { type: "json" })) || { total: 0 };
+            if (cur.total < 2000) {
+              cur.total++;
+              const k = (cur[b.s] ||= { ok: 0, fail: 0, slow: 0, ms: 0 });
+              k[st]++;
+              if (st === "ok") k.ms += Math.min(Number(b.ms) || 0, 600000);
+              await env.SITE.put(key, JSON.stringify(cur), { expirationTtl: 30 * 86400 });
+            }
+          }
+        } catch (e) {}
+      }
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === "/api/health") {
       const bi = await env.SITE.get("build:index", { type: "json" }) || {};
       const st = await env.SITE.get("data/stats.json", { type: "json" }) || {};
       const t = (st.cities || []).find((c) => c.name === "تهران") || {};
+      const day = (d) => new Date(Date.now() - d * 864e5).toISOString().slice(0, 10);
+      const iran = {};
+      for (const d of [0, 1, 2]) iran[day(d)] = await env.SITE.get(`beacon:${day(d)}`, { type: "json" });
       return new Response(JSON.stringify({
         stats_generated: st.generated, cities: (st.cities || []).length, tehran_ads: t.n,
         tehran_built: t.built, tehran_newest_ad: t.newest,
         build: { day: bi.day, next: bi.next, started: bi.started, startedAt: bi.startedAt, lastError: bi.lastError },
+        visitors_in_iran: iran,
       }, null, 1), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
     }
     if (url.pathname === "/api/ads" || url.pathname === "/api/opps" || url.pathname === "/api/hooddiag" || url.pathname === "/api/audit") {

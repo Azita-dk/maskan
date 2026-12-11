@@ -991,6 +991,10 @@ export async function build(env, log = [], from = 0, self = null) {
       if (age > 6 * 3600e3 && hm && Object.keys(hm).length)
         await env.SITE.put(`hm:${payload.name}`, JSON.stringify(hm), { metadata: { t: Date.now() } });
     } catch (e) { /* medians for opportunities can wait for the next pass */ }
+    const ls = payload.listings || [];
+    delete payload.listings;
+    payload.lsplit = ls.length;
+    await env.SITE.put(`data/${id}.l.json`, JSON.stringify(ls));
     await env.SITE.put(`data/${id}.json`, JSON.stringify(payload));
   }
 

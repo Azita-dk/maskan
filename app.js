@@ -1348,13 +1348,34 @@ function commit(){
 }
 
 /* ---------------------------------------------------------- data access */
+function beacon(step, ok, t0){
+  try {
+    const body = JSON.stringify({ s: step, ok, ms: Math.round(performance.now() - t0) });
+    if (navigator.sendBeacon) navigator.sendBeacon('/api/beacon', body);
+  } catch (e) {}
+}
+async function timed(step, fn){
+  const t0 = performance.now();
+  let done = false;
+  const slow = setTimeout(() => { if (!done) beacon(step, 'slow', t0); }, 30000);
+  try { const v = await fn(); done = true; beacon(step, true, t0); return v; }
+  catch (e) { done = true; beacon(step, false, t0); throw e; }
+  finally { clearTimeout(slow); }
+}
 async function loadStats(){
-  DB = await (await apiFetch('/data/stats.json?v=' + cacheTick())).json();
+  DB = await timed('stats', async () => (await apiFetch('/data/stats.json?v=' + cacheTick())).json());
   return DB;
 }
 async function loadCity(id){
-  CITY = await (await apiFetch(`/data/${id}.json?v=${cacheTick()}`)).json();
+  CITY = await timed('city', async () => (await apiFetch(`/data/${id}.json?v=${cacheTick()}`)).json());
   CITY.id = id;
+  if (!CITY.listings) {
+    CITY.listings = [];
+    const want = CITY;
+    timed('listings', async () => (await apiFetch(`/data/${id}.l.json?v=${cacheTick()}`)).json())
+      .then(ls => { if (CITY === want && Array.isArray(ls)) { CITY.listings = ls; PAGE_RENDER(); } })
+      .catch(() => {});
+  }
   return CITY;
 }
 
