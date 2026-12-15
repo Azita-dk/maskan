@@ -236,7 +236,9 @@ function monthlyOf(list, jyNow, jmNow, activeFrom, history) {
       : !seen || seen >= activeFrom ? nowK : jKey(seen);
     if (eK == null || eK < fromK) continue;
     const h = history && history.get(r.source_id);
+    const liveNow = !r.removed && (!seen || seen >= activeFrom);
     for (let k = Math.max(sK, fromK); k <= Math.min(eK, nowK); k++) {
+      if (k === nowK && !liveNow) continue;
       let p = r.price_m2;
       if (h && h.length && r.area_m2 > 0) {
         let pick = null;
