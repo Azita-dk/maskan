@@ -531,6 +531,13 @@ function drawKpis(){
 }
 
 
+function nearCore(list){
+  if (list.length < 3) return list;
+  const mid = (xs) => { const v = [...xs].sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
+  const cy = mid(list.map(p => p.y)), cx = mid(list.map(p => p.x));
+  const near = list.filter(p => Math.abs(p.y - cy) < 0.7 && Math.abs(p.x - cx) < 0.8);
+  return near.length ? near : list;
+}
 function drawInsights(){
   const box = document.getElementById('insights');
   if (!box) return;
@@ -1007,6 +1014,8 @@ function drawHoodMap(rows, sc){
     foot.textContent = 'محله‌های این شهر هنوز مختصات ندارند.';
     return;
   }
+  const core = nearCore(pts);
+  pts.length = 0; pts.push(...core);
   const maxN = Math.max(...pts.map(r => r.n));
   pts.sort((a, b) => b.n - a.n).forEach(r => {
     const sel = r.hood === S.hood;
@@ -1866,7 +1875,7 @@ function drawMap(){
     map.fitBounds(soloCircle.getBounds().pad(.25), { maxZoom: 16 });
     return;
   }
-  const b = (draw.length ? draw : pts).slice(0, 1500).map(l => [l.y, l.x]);
+  const b = nearCore((draw.length ? draw : pts).slice(0, 1500)).map(l => [l.y, l.x]);
   map.fitBounds(L.latLngBounds(b).pad(.08), { maxZoom: 15 });
 }
 
