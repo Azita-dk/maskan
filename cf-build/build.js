@@ -1671,8 +1671,35 @@ async function repairPrices(env) {
   return log;
 }
 
+function calmD1(db) {
+  try {
+    if (!db || db.__calm) return db;
+    const retry = async (fn) => {
+      const waits = [1500, 4000, 8000];
+      for (let i = 0; ; i++) {
+        try { return await fn(); }
+        catch (e) { if (!/overloaded|too many resources/i.test(String(e && e.message)) || i >= waits.length) throw e; await pause(waits[i]); }
+      }
+    };
+    const proto = Object.getPrototypeOf(db.prepare("SELECT 1"));
+    if (!proto || proto === Object.prototype) return db;
+    for (const m of ["all", "run", "first", "raw"]) {
+      const orig = proto[m];
+      if (!Object.prototype.hasOwnProperty.call(proto, m) || typeof orig !== "function" || orig.__calm) continue;
+      const w = function (...a) { return retry(() => orig.apply(this, a)); };
+      w.__calm = true;
+      proto[m] = w;
+    }
+    const ob = db.batch.bind(db);
+    db.batch = (st) => retry(() => ob(st));
+    db.__calm = true;
+  } catch (e) { /* plain binding still works */ }
+  return db;
+}
+
 export default {
   async scheduled(event, env, ctx) {
+    calmD1(env.DB);
     /* Runs every five minutes and rebuilds continuously.
      *
      * It used to stop for the day once a pass finished: six ticks after
@@ -1730,6 +1757,7 @@ export default {
   },
 
   async fetch(request, env) {
+    calmD1(env.DB);
     const url = new URL(request.url);
 
     // report the failure rather than letting Cloudflare show a bare 1101

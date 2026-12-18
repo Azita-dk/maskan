@@ -408,8 +408,36 @@ async function route(url, env) {
   return json({ endpoints: ["/test", "/test?city=مشهد&cat=44099", "/start", "/stop", "/run", "/recheck", "/status"] });
 }
 
+const d1Busy = (e) => /overloaded|too many resources/i.test(String(e && e.message));
+async function d1Retry(fn) {
+  const waits = [1500, 4000, 8000];
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) { if (!d1Busy(e) || i >= waits.length) throw e; await new Promise((r) => setTimeout(r, waits[i])); }
+  }
+}
+function calmD1(db) {
+  try {
+    if (!db || db.__calm) return db;
+    const proto = Object.getPrototypeOf(db.prepare("SELECT 1"));
+    if (!proto || proto === Object.prototype) return db;
+    for (const m of ["all", "run", "first", "raw"]) {
+      const orig = proto[m];
+      if (!Object.prototype.hasOwnProperty.call(proto, m) || typeof orig !== "function" || orig.__calm) continue;
+      const w = function (...a) { return d1Retry(() => orig.apply(this, a)); };
+      w.__calm = true;
+      proto[m] = w;
+    }
+    const ob = db.batch.bind(db);
+    db.batch = (s) => d1Retry(() => ob(s));
+    db.__calm = true;
+  } catch (e) { /* the plain binding still works */ }
+  return db;
+}
+
 export default {
   async scheduled(event, env, ctx) {
+    calmD1(env.DB);
     ctx.waitUntil((async () => {
       if ((await env.SITE.get("sh:enabled")) !== "1") return console.log("paused — open /start to begin");
       const r = await scrapeChunk(env);
