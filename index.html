@@ -553,7 +553,6 @@ function drawInsights(){
     if (mc) { p = a.find(x => x[0] === mc.from); q = a.find(x => x[0] === mc.to); }
     else { const done = a.filter(x => x[0] < nowK); [p, q] = done.slice(-2); }
     if (!p || !q) continue;
-    if (q[1] < p[1] * 0.75 || q[1] > p[1] / 0.75) continue;
     cands.push({ hood, pct: (q[2] - p[2]) / p[2] * 100, from: p[0], to: q[0], na: p[1], nb: q[1] });
   }
   cands.sort((x, y) => y.pct - x.pct);
@@ -561,7 +560,7 @@ function drawInsights(){
     const c = cands[0];
     items.push({ t: 'بیشترین رشد قیمت', c: '#16915F', i: '<path d="M4 17l6-6 4 4 6-7"/><path d="M14 8h6v6"/>',
       b: `میانه قیمت هر متر در <b>${esc(c.hood)}</b> از ${jMonthLabel(c.from)} تا ${jMonthLabel(c.to)}${c.to === nowK ? ' (تا امروز)' : ''} <b>${FA1(c.pct)}٪</b> بالا رفته است.`,
-      m: `${FA(c.na)} آگهی در ${jMonthLabel(c.from)} و ${FA(c.nb)} آگهی در ${jMonthLabel(c.to)} · فقط محله‌هایی با دست‌کم ۳۰ آگهی که تعداد آگهی‌شان کمتر از یک‌چهارم تغییر کرده`, hood: c.hood });
+      m: `${FA(c.na)} آگهی در ${jMonthLabel(c.from)} و ${FA(c.nb)} آگهی در ${jMonthLabel(c.to)} · از میان محله‌هایی با دست‌کم ۳۰ آگهی در هر دو ماه`, hood: c.hood });
   }
   const mon = [...monthlyBase('').entries()].filter(e => e[0] < nowK).sort((x, y) => x[0] - y[0]);
   if (mon.length >= 2) {
