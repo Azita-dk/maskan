@@ -188,6 +188,7 @@ function monthLabels(n, jy, jm) {
  * the site never sees a half-built index.
  */
 const SLICE_DEFAULT = 8;
+const BIG_ROWS = 100000, SLICE_ROWS = 150000;
 const SOLO_CITIES = new Set(["تهران", "مشهد", "اندیشه", "کرج", "شیراز", "اصفهان", "تبریز", "اهواز"]);
 
 
@@ -224,9 +225,51 @@ function startOf(r) {
 }
 
 function monthlyOf(list, jyNow, jmNow, activeFrom, history) {
+  return monthlyOut(monthlyAdd(list, jyNow, jmNow, activeFrom, history, new Map()));
+}
+
+class IntSet {
+  constructor(cap = 1 << 16) { this.t = new Int32Array(cap); this.size = 0; }
+  _slot(t, v) { const m = t.length - 1; let i = Math.imul(v, 0x9E3779B1) & m; while (t[i] !== 0 && t[i] !== v) i = (i + 1) & m; return i; }
+  has(v) { v = (v | 0) || 1; return this.t[this._slot(this.t, v)] === v; }
+  add(v) {
+    v = (v | 0) || 1;
+    if ((this.size + 1) * 10 > this.t.length * 7) {
+      const old = this.t, t = new Int32Array(old.length * 2);
+      for (const x of old) if (x !== 0) t[this._slot(t, x)] = x;
+      this.t = t;
+    }
+    const i = this._slot(this.t, v);
+    if (this.t[i] !== v) { this.t[i] = v; this.size++; }
+    return this;
+  }
+}
+
+class FloatList {
+  constructor() { this.a = new Float64Array(64); this.length = 0; }
+  push(v) {
+    if (this.length === this.a.length) { const b = new Float64Array(this.a.length * 2); b.set(this.a); this.a = b; }
+    this.a[this.length++] = v;
+  }
+  median() {
+    if (!this.length) return 0;
+    const s = this.a.slice(0, this.length).sort();
+    const m = s.length >> 1;
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+}
+
+function monthlyOut(g) {
+  const out = [];
+  for (const [k, b] of [...g].sort((x, y) => x[0] - y[0])) {
+    out.push([k, b.n, b.v.length ? Math.round(b.v.median() / 1e5) / 10 : null]);
+  }
+  return out;
+}
+
+function monthlyAdd(list, jyNow, jmNow, activeFrom, history, g) {
   const nowK = jyNow * 12 + jmNow - 1;
   const fromK = nowK - MONTHS_BACK + 1;
-  const g = new Map();
   for (const r of list) {
     if (r.dup) continue;
     const sK = jKey(startOf(r));
@@ -247,16 +290,19 @@ function monthlyOf(list, jyNow, jmNow, activeFrom, history) {
         const bd = (BOUNDS[r.kind] || BOUNDS.apartment).m2;
         if (hp >= bd[0] && hp <= bd[1]) p = hp;
       }
-      if (!g.has(k)) g.set(k, []);
-      g.get(k).push(p > 0 ? p : null);
+      if (!g.has(k)) g.set(k, { n: 0, v: new FloatList() });
+      const b = g.get(k);
+      b.n++;
+      if (p > 0) b.v.push(p);
     }
   }
-  const out = [];
-  for (const [k, all] of [...g].sort((x, y) => x[0] - y[0])) {
-    const vals = all.filter((v) => v > 0);
-    out.push([k, all.length, vals.length ? Math.round(median(vals) / 1e5) / 10 : null]);
-  }
-  return out;
+  return g;
+}
+
+function hash31(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 1;
 }
 
 const busy = (e) => /overloaded|too many resources|D1_ERROR.*(reset|timeout|unavailable)|Network connection lost/i.test(String(e && e.message));
@@ -267,6 +313,256 @@ async function calm(fn) {
     try { return await fn(); }
     catch (e) { if (!busy(e) || i >= waits.length) throw e; await pause(waits[i]); }
   }
+}
+
+function movesAway(r, city, built) {
+  if (!r.lat || !r.lng || !CITY_POS[city]) return false;
+  const km = (c) => {
+    const p = CITY_POS[c]; if (!p) return Infinity;
+    const R = 6371, rad = Math.PI / 180;
+    const dLat = (p[0] - r.lat) * rad, dLng = (p[1] - r.lng) * rad;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(r.lat * rad) * Math.cos(p[0] * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  };
+  if (km(city) <= 20) return false;
+  for (const c in CITY_POS) if (c !== city && built.has(c) && km(c) <= 20) return true;
+  return false;
+}
+
+async function buildBatched(env, log, from, city, everyCity, nextFrom) {
+  const db = env.DB;
+  const today = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const [jy, jm] = gregorianToJalali(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate());
+  const activeFrom = new Date(Date.now() - ACTIVE_DAYS * 864e5).toISOString().slice(0, 10);
+  const cut = "AND COALESCE(last_seen, substr(scraped_at, 1, 10)) >= '2026-07-01'";
+  const BATCH_ROWS = 25000;
+  const acc = { city, k: {}, rows: [], hood_monthly: {}, _hm: {}, snapshots: [], hoodFills: [], moves: [],
+                seen: new IntSet(), extra: new Map(), known: new Map(), stride: {}, read: 0, dupes: 0, onDivar: 0 };
+  let cityErr = null;
+  const built = new Set(everyCity);
+  try {
+    let hc = await calm(() => db.prepare(`
+      SELECT hood, COALESCE(kind, 'apartment') AS kind, COUNT(*) AS n,
+             SUM(removed_at IS NULL AND COALESCE(last_seen, scraped_at) >= ?) AS act
+      FROM listings WHERE city = ? AND price_toman > 0 ${cut}
+      GROUP BY hood, COALESCE(kind, 'apartment')`).bind(activeFrom, city).all());
+    const groups = new Map();
+    const actBy = {};
+    let nullRows = 0;
+    for (const r of hc.results) {
+      actBy[r.kind] = (actBy[r.kind] || 0) + (r.act || 0);
+      if (!r.hood) { nullRows += r.n; continue; }
+      const key = canonicalPlace(r.hood) || r.hood;
+      if (!acc.known.has(r.kind)) acc.known.set(r.kind, new Set());
+      acc.known.get(r.kind).add(key);
+      if (!groups.has(key)) groups.set(key, { raws: new Set(), n: 0 });
+      const g = groups.get(key); g.raws.add(r.hood); g.n += r.n;
+    }
+    hc = null;
+    for (const [kind, a] of Object.entries(actBy)) acc.stride[kind] = Math.max(1, Math.floor(a / PER_KIND_CAP));
+
+    const shey = await db.prepare(`SELECT COUNT(*) AS n FROM listings WHERE city = ? AND source = 'sheypoor'`).bind(city).first();
+    if (shey && shey.n > 0) {
+      const loose = (r) => {
+        const a = Math.round(r.area_m2 || 0), p = Number(r.price_toman) || 0;
+        if (!a || !p) return null;
+        const d = Math.ceil(Math.log10(p)) - 3;
+        return hash31(`${canonicalPlace(city)}|${r.kind}|${a}|${Math.round(p / 10 ** d)}`);
+      };
+      const want = new Set();
+      const sh = await calm(() => db.prepare(`
+        SELECT dedupe_key, area_m2, price_toman, COALESCE(kind, 'apartment') AS kind
+        FROM listings WHERE city = ? AND source = 'sheypoor' AND price_toman > 0 ${cut}`).bind(city).all());
+      for (const r of sh.results) {
+        if (r.dedupe_key) want.add(hash31(r.dedupe_key));
+        const k = loose(r); if (k != null) want.add(k);
+      }
+      acc.divarKeys = new Set();
+      const take = (r) => {
+        if (movesAway(r, city, built)) return;
+        if (r.dedupe_key) { const k = hash31(r.dedupe_key); if (want.has(k)) acc.divarKeys.add(k); }
+        const k = loose(r); if (k != null && want.has(k)) acc.divarKeys.add(k);
+      };
+      let lp = -1, lr = 0;
+      for (;;) {
+        const page = await calm(() => db.prepare(`
+          SELECT rowid AS rid, price_m2, dedupe_key, area_m2, price_toman, lat, lng, COALESCE(kind, 'apartment') AS kind
+          FROM listings WHERE city = ? AND source = 'divar' AND removed_at IS NULL AND price_toman > 0 ${cut}
+            AND (price_m2, rowid) > (?, ?) ORDER BY price_m2, rowid LIMIT 5000`).bind(city, lp, lr).all());
+        for (const r of page.results) take(r);
+        await pause(100);
+        if (page.results.length < 5000) break;
+        const z = page.results[page.results.length - 1]; lp = z.price_m2; lr = z.rid;
+      }
+      const np = await calm(() => db.prepare(`
+        SELECT dedupe_key, area_m2, price_toman, lat, lng, COALESCE(kind, 'apartment') AS kind
+        FROM listings WHERE city = ? AND source = 'divar' AND removed_at IS NULL AND price_toman > 0 ${cut}
+          AND price_m2 IS NULL`).bind(city).all());
+      for (const r of np.results) take(r);
+    }
+
+    acc.priceHistory = new Map();
+    try {
+      let ph = await calm(() => db.prepare(`
+        SELECT h.source_id, h.day, h.price_toman FROM price_history h
+        JOIN listings l ON l.source = h.source AND l.source_id = h.source_id
+        WHERE l.city = ? ORDER BY h.day`).bind(city).all());
+      for (const r of ph.results) {
+        const k = r.day.startsWith("0000") ? -1 : jKey(r.day);
+        if (k == null) continue;
+        if (!acc.priceHistory.has(r.source_id)) acc.priceHistory.set(r.source_id, []);
+        acc.priceHistory.get(r.source_id).push({ k, price: Number(r.price_toman) });
+      }
+      ph = null;
+    } catch (e) { /* no history table */ }
+    acc.geo = new Map();
+    try {
+      const g = await db.prepare("SELECT city, hood, lat, lng FROM hood_geo WHERE lat IS NOT NULL AND city = ?").bind(city).all();
+      for (const r of g.results) acc.geo.set(`${r.city}|${r.hood}`, [r.lat, r.lng]);
+    } catch (e) { /* table may not exist yet */ }
+
+    if (nullRows) { acc.nullHood = true; acc.hoods = []; await build(env, [], from, null, acc); acc.nullHood = false; }
+    const keys = [...groups.keys()].sort();
+    let batch = [], size = 0, batches = 0;
+    const run = async () => {
+      if (!batch.length) return;
+      acc.hoods = batch;
+      await build(env, [], from, null, acc);
+      batch = []; size = 0; batches++;
+    };
+    for (const key of keys) {
+      const g = groups.get(key);
+      if (size && size + g.n > BATCH_ROWS) await run();
+      for (const raw of g.raws) batch.push(raw);
+      size += g.n;
+    }
+    await run();
+    if (acc.extra.size) {
+      const names = [];
+      for (const [, list] of acc.extra) for (const r of list) names.push(r.hood);
+      acc.hoods = [...new Set(names)];
+      await build(env, [], from, null, acc);
+      batches++;
+    }
+    log.push(`${city}: ${acc.read} listings read in ${batches} batches, ${acc.dupes} duplicate reposts, ${acc.onDivar} also on Divar`);
+    acc.seen = null; acc.priceHistory = null; acc.divarKeys = null; acc.extra = null; acc.geo = null;
+  } catch (e) {
+    cityErr = String(e.message || e).slice(0, 200);
+    log.push(`${city}: not built — ${cityErr}`);
+  }
+
+  let perKindHistory = false;
+  try {
+    const cols = await db.prepare("PRAGMA table_info(city_snapshots)").all();
+    perKindHistory = cols.results.some((c) => c.name === "kind");
+  } catch (e) { /* assume not */ }
+  let carried = [];
+  try {
+    const prev = await env.SITE.get("build:index", { type: "json" });
+    if (prev && Array.isArray(prev.cities)) carried = prev.cities;
+  } catch (e) { /* start the index again */ }
+  const index = { generated: today, is_sample: false, month_labels: monthLabels(36, jy, jm), cities: carried };
+  const id = `c${everyCity.indexOf(city)}`;
+
+  if (!cityErr && Object.keys(acc.k).length) {
+    const order = Object.entries(acc.k).sort((a, b) => b[1].active - a[1].active);
+    const cityFile = { name: city, rows: [], listings: [], ours: {}, hood_hist: {}, byKind: {},
+                       monthly: {}, hood_monthly: acc.hood_monthly, collect_from: acc.collect_from };
+    for (const [kind, a] of order) {
+      cityFile.monthly[kind] = monthlyOut(a.g);
+      const cityMed = a.vals.length ? Math.round(a.vals.median() / 1e5) / 10 : null;
+      const kr = acc.rows.filter((r) => r.k === kind).sort((x, y) => y.median - x.median);
+      for (const r of kr) cityFile.rows.push(r);
+      cityFile.byKind[kind] = { n: a.n, median: cityMed, hoods: a.hoods, shown: Math.min(a.active, PER_KIND_CAP) };
+      if (perKindHistory) {
+        acc.snapshots.push(db.prepare("INSERT OR IGNORE INTO city_snapshots VALUES (?,?,?,?,?,?,?)")
+          .bind(city, kind, today, jy, jm, cityMed, a.n));
+      } else if (kind === "apartment") {
+        acc.snapshots.push(db.prepare("INSERT OR IGNORE INTO city_snapshots VALUES (?,?,?,?,?,?)")
+          .bind(city, today, jy, jm, cityMed, a.active));
+      }
+      const c = a.cand;
+      for (const arr of Object.values(a.top)) for (const [, o] of arr) c.push(o);
+      const uniq = new Map(c.map((o) => [`${o.s}|${o.t}`, o]));
+      const all = [...uniq.values()].sort((x, y) => (y.m || 0) - (x.m || 0));
+      if (all.length <= PER_KIND_CAP) { for (const o of all) cityFile.listings.push(o); }
+      else {
+        const keep = new Set();
+        const priced = all.filter((o) => o.m > 0);
+        for (let i = 0; i < 300 && i < priced.length; i++) { keep.add(priced[i]); keep.add(priced[priced.length - 1 - i]); }
+        const top = (f, n) => all.filter((o) => f(o) != null).sort((x, y) => f(y) - f(x)).slice(0, n);
+        for (const o of top((o) => (o._p > 0 ? o._p : null), 200)) keep.add(o);
+        for (const o of top((o) => (o._p > 0 ? -o._p : null), 200)) keep.add(o);
+        for (const o of top((o) => o._d, 800)) keep.add(o);
+        const room = PER_KIND_CAP - keep.size;
+        const step = all.length / room;
+        for (let i = 0; i < room; i++) keep.add(all[Math.floor(i * step)]);
+        for (const o of all) if (keep.has(o)) cityFile.listings.push(o);
+      }
+      a.cand = null; a.vals = null; a.g = null;
+    }
+    for (const o of cityFile.listings) { delete o._p; delete o._d; delete o._m; }
+    await fillText(db, cityFile.listings);
+    cityFile.listings.sort((a, b) => (b.m || 0) - (a.m || 0));
+    const apt = cityFile.byKind.apartment || Object.values(cityFile.byKind)[0] || {};
+    cityFile.our_year = { y: jy, v: apt.median };
+
+    for (let i = 0; i < acc.snapshots.length; i += 100) await calm(() => db.batch(acc.snapshots.slice(i, i + 100)));
+    log.push(`${acc.snapshots.length} snapshots recorded for ${today}`);
+
+    const kindCol = perKindHistory ? "kind" : "'apartment' AS kind";
+    const h = await db.prepare(`SELECT ${kindCol}, day, median_m2, n_listings FROM city_snapshots WHERE city = ? ORDER BY day`).bind(city).all();
+    for (const r of h.results) (cityFile.ours[r.kind] ||= []).push({ d: r.day, v: Math.round(r.median_m2 * 10) / 10, n: r.n_listings });
+    const hh = await db.prepare(`SELECT hood, ${kindCol}, day, median_m2, n_listings FROM hood_snapshots
+      WHERE city = ? AND day >= date('now', ?) ORDER BY day`).bind(city, `-${HISTORY_DAYS} days`).all();
+    for (const r of hh.results) ((cityFile.hood_hist[r.kind] ||= {})[r.hood] ||= []).push({ d: r.day, v: Math.round(r.median_m2 * 10) / 10, n: r.n_listings });
+
+    try {
+      const prev = await env.SITE.getWithMetadata(`hm:${city}`);
+      const age = prev && prev.metadata && prev.metadata.t ? Date.now() - prev.metadata.t : Infinity;
+      if (age > 6 * 3600e3 && Object.keys(acc._hm).length)
+        await env.SITE.put(`hm:${city}`, JSON.stringify(acc._hm), { metadata: { t: Date.now() } });
+    } catch (e) { /* medians for opportunities can wait */ }
+
+    const ls = cityFile.listings;
+    delete cityFile.listings;
+    cityFile.lsplit = ls.length;
+    await env.SITE.put(`data/${id}.l.json`, JSON.stringify(ls));
+    await env.SITE.put(`data/${id}.json`, JSON.stringify(cityFile));
+    const entry = { id, name: city, n: apt.n || 0, hoods: apt.hoods || 0, median: apt.median,
+                    byKind: cityFile.byKind, newest: ls.reduce((m, l) => (l.d && l.d > m ? l.d : m), ""),
+                    built: new Date().toISOString(), rows: acc.read };
+    const at = index.cities.findIndex((c) => c.name === city);
+    if (at >= 0) index.cities[at] = entry; else index.cities.push(entry);
+  }
+
+  try {
+    const prevErr = (await env.SITE.get("build:errors", { type: "json" })) || {};
+    if (cityErr) prevErr[city] = { at: new Date().toISOString(), error: cityErr };
+    else delete prevErr[city];
+    await env.SITE.put("build:errors", JSON.stringify(prevErr));
+  } catch (e) { /* the log still has it */ }
+
+  const more = nextFrom < everyCity.length;
+  await env.SITE.put("data/stats.json", JSON.stringify(index));
+  await env.SITE.put("build:index", JSON.stringify({ day: today, cities: index.cities, next: more ? nextFrom : null }),
+    { expirationTtl: 86400 });
+  log.push(more ? `slice ${from}-${nextFrom} done (${city} in batches), ${everyCity.length - nextFrom} left`
+                : `stats.json written with ${index.cities.length} cities — pass complete`);
+
+  if (acc.hoodFills.length) {
+    const fb = acc.hoodFills.slice(0, 3000).map((m) => db.prepare(
+      `UPDATE listings SET hood = ? WHERE source = ? AND source_id = ? AND (hood IS NULL OR hood = '')`)
+      .bind(m.hood, m.source, m.source_id));
+    for (let i = 0; i < fb.length; i += 50) await db.batch(fb.slice(i, i + 50));
+  }
+  if (acc.moves.length) {
+    const mb = acc.moves.slice(0, 2000).map((m) => db.prepare(
+      `UPDATE listings SET city = ?, hood = '' WHERE source = ? AND source_id = ?`).bind(m.city, m.source, m.source_id));
+    for (let i = 0; i < mb.length; i += 50) await db.batch(mb.slice(i, i + 50));
+  }
+  return { log, cities: index.cities.length, slice: `${from}-${nextFrom}`, more, listings: acc.read, day: today };
 }
 
 async function fillText(db, listings) {
@@ -303,7 +599,7 @@ async function fillText(db, listings) {
   }
 }
 
-export async function build(env, log = [], from = 0, self = null) {
+export async function build(env, log = [], from = 0, self = null, acc = null) {
   const SLICE = Number(env.SLICE) || SLICE_DEFAULT;
   /* Which cities this slice covers, decided before a single listing is read.
    *
@@ -321,11 +617,33 @@ export async function build(env, log = [], from = 0, self = null) {
   const cityRows = await env.DB.prepare(
     "SELECT city FROM scrape_state WHERE source='divar' GROUP BY city ORDER BY MIN(rowid)").all();
   const everyCity = cityRows.results.map((r) => r.city);
-  let sliceCities = everyCity.slice(from, from + SLICE);
-  const bigAt = sliceCities.findIndex((c) => SOLO_CITIES.has(c));
-  if (bigAt === 0) sliceCities = sliceCities.slice(0, 1);
-  else if (bigAt > 0) sliceCities = sliceCities.slice(0, bigAt);
+  let sliceCities = [];
+  if (!acc) {
+    let sizes = new Map();
+    try {
+      const prev = await env.SITE.get("build:index", { type: "json" });
+      for (const c of (prev && prev.cities) || []) if (c.rows) sizes.set(c.name, c.rows);
+    } catch (e) { /* sizes unknown: the fixed list decides */ }
+    let sum = 0;
+    for (let i = from; i < everyCity.length && sliceCities.length < SLICE; i++) {
+      const c = everyCity[i], n = sizes.get(c) || 0;
+      if (SOLO_CITIES.has(c) || n > BIG_ROWS) { if (!sliceCities.length) sliceCities.push(c); break; }
+      if (sliceCities.length && sum + n > SLICE_ROWS) break;
+      sliceCities.push(c); sum += n;
+    }
+  }
+  if (acc) sliceCities = [acc.city];
   const nextFrom = from + sliceCities.length;
+  if (!acc && sliceCities.length === 1) {
+    let n = 0;
+    try {
+      const prev = await env.SITE.get("build:index", { type: "json" });
+      const e = ((prev && prev.cities) || []).find((c) => c.name === sliceCities[0]);
+      n = (e && e.rows) || 0;
+    } catch (e) { /* unknown */ }
+    if (SOLO_CITIES.has(sliceCities[0]) || n > BIG_ROWS)
+      return buildBatched(env, log, from, sliceCities[0], everyCity, nextFrom);
+  }
   if (!sliceCities.length) {
     return { log: ["nothing to build: no cities in this slice"], cities: 0, more: false };
   }
@@ -372,7 +690,9 @@ export async function build(env, log = [], from = 0, self = null) {
     FROM listings
     WHERE price_toman IS NOT NULL AND price_toman > 0
       AND city = ?
+      ${acc ? (acc.nullHood ? "AND (hood IS NULL OR hood = '')" : "AND hood IN (SELECT value FROM json_each(?))") : ""}
       ${hasLastSeen ? "AND COALESCE(last_seen, substr(scraped_at, 1, 10)) >= '2026-07-01'" : ""}`;
+  const hb = acc && !acc.nullHood ? [JSON.stringify(acc.hoods)] : [];
   const pool = new Map();
   const I = (v) => {
     if (typeof v !== "string") return v;
@@ -389,15 +709,16 @@ export async function build(env, log = [], from = 0, self = null) {
     eff: I(r.eff), first_posted: I(r.first_posted), removed: I(r.removed),
   });
   const all = { results: [] };
-  const PAGE = 5000;
+  const PAGE = acc ? 12500 : 5000;
   const cityErr = {};
+  const rowsRead = {};
   for (const c of sliceCities) {
    const got = [];
    try {
     let last = 0;
     for (;;) {
       const page = await calm(() => db.prepare(baseSql + " AND price_m2 IS NULL AND rowid > ? ORDER BY rowid LIMIT " + PAGE)
-        .bind(c, last).all());
+        .bind(c, ...hb, last).all());
       for (const r of page.results) got.push(lean(r));
       await pause(150);
       if (page.results.length < PAGE) break;
@@ -406,7 +727,7 @@ export async function build(env, log = [], from = 0, self = null) {
     let lp = -1, lr = 0;
     for (;;) {
       const page = await calm(() => db.prepare(baseSql + " AND (price_m2, rowid) > (?, ?) ORDER BY price_m2, rowid LIMIT " + PAGE)
-        .bind(c, lp, lr).all());
+        .bind(c, ...hb, lp, lr).all());
       for (const r of page.results) got.push(lean(r));
       await pause(150);
       if (page.results.length < PAGE) break;
@@ -414,6 +735,7 @@ export async function build(env, log = [], from = 0, self = null) {
       lp = z.price_m2; lr = z.rid;
     }
     for (const r of got) all.results.push(r);
+    rowsRead[c] = got.length;
    } catch (e) {
     cityErr[c] = String(e.message || e).slice(0, 200);
     log.push(`${c}: not read — ${cityErr[c]}`);
@@ -426,8 +748,8 @@ export async function build(env, log = [], from = 0, self = null) {
   all.results = all.results.filter((r) => KEEP_SOURCES.has(r.source || "divar"));
   log.push(`${all.results.length} listings read (${dropped - all.results.length} from unmaintained sources left out)`);
 
-  const priceHistory = new Map();
-  if (hasPriceHistory) {
+  const priceHistory = acc && acc.priceHistory ? acc.priceHistory : new Map();
+  if (hasPriceHistory && !(acc && acc.priceHistory)) {
     try {
       const ph = { results: [] };
       for (const c of sliceCities) {
@@ -510,7 +832,7 @@ export async function build(env, log = [], from = 0, self = null) {
     return `${canonicalPlace(r.city)}|${r.kind}|${a}|${Math.round(p / 10 ** d)}`;
   };
   const divarKeys = new Set();
-  for (const r of all.results) {
+  for (const r of acc ? [] : all.results) {
     if (r.source !== "divar" || r.removed) continue;
     if (r.dedupe_key) divarKeys.add(r.dedupe_key);
     const k = looseKey(r);
@@ -518,12 +840,35 @@ export async function build(env, log = [], from = 0, self = null) {
   }
   all.results.sort((a, b) => (a.source === "divar" ? 0 : 1) - (b.source === "divar" ? 0 : 1));
 
+  if (acc && acc.extra) {
+    for (const h of new Set((acc.hoods || []).map((x) => canonicalPlace(x)))) {
+      const add = acc.extra.get(h);
+      if (add) { for (const r of add) all.results.push(r); acc.extra.delete(h); }
+    }
+  }
   for (const r of all.results) {
+    if (r._pre) {
+      const gk = `${r.city}|${r.kind}`;
+      if (!cities.has(gk)) cities.set(gk, []);
+      cities.get(gk).push(r);
+      continue;
+    }
+    if (acc) {
+      if (r.source !== "divar" && acc.divarKeys &&
+          ((r.dedupe_key && acc.divarKeys.has(hash31(r.dedupe_key))) ||
+           (looseKey(r) && acc.divarKeys.has(hash31(looseKey(r)))))) { onDivar++; continue; }
+      if (r.dedupe_key) {
+        const hk = hash31(r.dedupe_key);
+        if (acc.seen.has(hk)) { dupes++; r.dup = true; }
+        else acc.seen.add(hk);
+      }
+    } else {
     if (r.source !== "divar" &&
         ((r.dedupe_key && divarKeys.has(r.dedupe_key)) || divarKeys.has(looseKey(r)))) { onDivar++; continue; }
     if (r.dedupe_key) {
       if (seen.has(r.dedupe_key)) { dupes++; r.dup = true; }
       else seen.add(r.dedupe_key);
+    }
     }
     const gk = `${r.city}|${r.kind}`;
     if (!cities.has(gk)) cities.set(gk, []);
@@ -533,7 +878,8 @@ export async function build(env, log = [], from = 0, self = null) {
   const hoodFills = [];
   for (const [gk, list] of cities) {
     const city = gk.split("|")[0];
-    const known = new Set(list.filter((r) => r.hood).map((r) => canonicalPlace(r.hood)));
+    const known = acc && acc.known ? (acc.known.get(gk.split("|")[1]) || new Set())
+      : new Set(list.filter((r) => r.hood).map((r) => canonicalPlace(r.hood)));
     const counts = new Map();
     const cand = new Map();
     for (const r of list) {
@@ -550,6 +896,19 @@ export async function build(env, log = [], from = 0, self = null) {
         r.hood = h;
         hoodFills.push({ source: r.source, source_id: r.source_id, hood: h });
       }
+    }
+  }
+  if (acc && acc.nullHood) {
+    for (const [gk, list] of cities) {
+      const stay = [];
+      for (const r of list) {
+        if (!r.hood) { stay.push(r); continue; }
+        r._pre = true;
+        const k = canonicalPlace(r.hood);
+        if (!acc.extra.has(k)) acc.extra.set(k, []);
+        acc.extra.get(k).push(r);
+      }
+      cities.set(gk, stay);
     }
   }
   const sane = (r, kind) => {
@@ -577,8 +936,8 @@ export async function build(env, log = [], from = 0, self = null) {
 
   // looked-up neighbourhood positions, so a neighbourhood without a single
   // enriched listing can still appear on the map
-  const geo = new Map();
-  try {
+  const geo = acc && acc.geo ? acc.geo : new Map();
+  if (!(acc && acc.geo)) try {
     const g = await db.prepare(
       "SELECT city, hood, lat, lng FROM hood_geo WHERE lat IS NOT NULL").all();
     for (const r of g.results) geo.set(`${r.city}|${r.hood}`, [r.lat, r.lng]);
@@ -660,7 +1019,10 @@ export async function build(env, log = [], from = 0, self = null) {
     } catch (e) { /* the site falls back to the default start */ }
 
    for (const [kind, allRows] of kinds) {
-    cityFile.monthly[kind] = monthlyOf(allRows, jy, jm, activeFrom, priceHistory);
+    const ak = acc ? (acc.k[kind] ||= { g: new Map(), vals: new FloatList(), n: 0, hoods: 0, active: 0,
+                                          cand: [], top: { mHi: [], mLo: [], pHi: [], pLo: [], d: [] } }) : null;
+    if (ak) monthlyAdd(allRows, jy, jm, activeFrom, priceHistory, ak.g);
+    else cityFile.monthly[kind] = monthlyOf(allRows, jy, jm, activeFrom, priceHistory);
     {
       const hg = new Map(), hn = new Map();
       for (const r of allRows) {
@@ -678,7 +1040,7 @@ export async function build(env, log = [], from = 0, self = null) {
     }
     const activeRows = allRows.filter((r) => !r.removed &&
       (!hasLastSeen || String(r.seen || "").slice(0, 10) >= activeFrom));
-    const rows = activeRows.length >= 5 ? activeRows : allRows.filter((r) => !r.removed);
+    const rows = acc || activeRows.length >= 5 ? activeRows : allRows.filter((r) => !r.removed);
     // per neighbourhood
     // group by the folded name, display the first spelling seen
     const groups = new Map();
@@ -767,7 +1129,8 @@ export async function build(env, log = [], from = 0, self = null) {
     const rowDay = (r) => (r.eff || r.posted_at) ? Date.parse(String(r.eff || r.posted_at).slice(0, 10)) : null;
     const byM = [...rows].sort((a, b) => (b.price_m2 > 0 ? b.price_m2 : 0) - (a.price_m2 > 0 ? a.price_m2 : 0));
     const statVals = rows.filter((r) => !r.dup && r.price_m2 > 0).map((r) => r.price_m2);
-    const cityMed = statVals.length ? Math.round(median(statVals) / 1e5) / 10 : null;
+    if (ak) { for (const v of statVals) ak.vals.push(v); }
+    const cityMed = ak ? null : statVals.length ? Math.round(median(statVals) / 1e5) / 10 : null;
 
     /* The history, recomputed from today's listings.
      *
@@ -841,7 +1204,8 @@ export async function build(env, log = [], from = 0, self = null) {
       try { await env.SITE.put(backfillKey, "1", { expirationTtl: 172800 }); }
       catch (e) { /* it will simply run again */ }
     }
-    if (perKindHistory) {
+    if (ak) { /* the city figure is written once every batch is in */ }
+    else if (perKindHistory) {
       snapshots.push(db.prepare(
         "INSERT OR IGNORE INTO city_snapshots VALUES (?,?,?,?,?,?,?)")
         .bind(city, kind, today, jy, jm, cityMed, rows.filter((r) => !r.dup).length));
@@ -875,7 +1239,23 @@ export async function build(env, log = [], from = 0, self = null) {
      *
      * Every k-th row keeps the shape of the distribution whatever the order,
      * and spreads the sample across prices, neighbourhoods and dates alike. */
-    if (byM.length <= PER_KIND_CAP) {
+    if (ak) {
+      const lst = (r) => { const o = toListing(r); o._p = r.price_toman || 0; o._d = rowDay(r); o._m = r.price_m2 || 0; return o; };
+      const best = (arr, rows, f, n) => {
+        for (const r of rows) { const v = f(r); if (v != null && !Number.isNaN(v)) arr.push([v, r]); }
+        arr.sort((x, y) => y[0] - x[0]);
+        arr.length = Math.min(arr.length, n);
+        for (let i = 0; i < arr.length; i++) if (!arr[i][1].h) arr[i][1] = lst(arr[i][1]);
+      };
+      const T = ak.top;
+      best(T.mHi, byM, (r) => (r.price_m2 > 0 ? r.price_m2 : null), 300);
+      best(T.mLo, byM, (r) => (r.price_m2 > 0 ? -r.price_m2 : null), 300);
+      best(T.pHi, byM, (r) => (r.price_toman > 0 ? r.price_toman : null), 200);
+      best(T.pLo, byM, (r) => (r.price_toman > 0 ? -r.price_toman : null), 200);
+      best(T.d, byM, rowDay, 800);
+      const step = Math.max(1, acc.stride[kind] || 1);
+      for (let i = 0; i < byM.length; i += step) ak.cand.push(lst(byM[i]));
+    } else if (byM.length <= PER_KIND_CAP) {
       for (const r of byM) cityFile.listings.push(toListing(r));
     } else {
       const keep = new Set();
@@ -907,10 +1287,18 @@ export async function build(env, log = [], from = 0, self = null) {
       }
       for (const r of byM) if (keep.has(r)) cityFile.listings.push(toListing(r));
     }
-    cityFile.byKind[kind] = { n: rows.filter((r) => !r.dup).length, median: cityMed,
+    if (ak) { ak.n += rows.filter((r) => !r.dup).length; ak.hoods += hoodRows.length; ak.active += rows.length; }
+    else cityFile.byKind[kind] = { n: rows.filter((r) => !r.dup).length, median: cityMed,
                               hoods: hoodRows.length,
                               shown: Math.min(rows.length, PER_KIND_CAP) };
    }   // end of kinds
+    if (acc) {
+      for (const r of cityFile.rows) acc.rows.push(r);
+      for (const [kind, hm] of Object.entries(cityFile.hood_monthly)) Object.assign((acc.hood_monthly[kind] ||= {}), hm);
+      for (const [kind, hm] of Object.entries(cityFile._hm)) for (const [h, v] of Object.entries(hm)) if (!((acc._hm[kind] ||= {})[h] !== undefined)) acc._hm[kind][h] = v;
+      acc.collect_from = cityFile.collect_from;
+      continue;
+    }
 
     await fillText(db, cityFile.listings);
     cityFile.listings.sort((a, b) => (b.m || 0) - (a.m || 0));
@@ -935,13 +1323,22 @@ export async function build(env, log = [], from = 0, self = null) {
                     hoods: apt.hoods || 0, median: apt.median,
                     byKind: cityFile.byKind,
                     newest: cityFile.listings.reduce((m, l) => (l.d && l.d > m ? l.d : m), ""),
-                    built: new Date().toISOString() };
+                    built: new Date().toISOString(), rows: rowsRead[city] || 0 };
     const at = index.cities.findIndex((c) => c.name === city);
     if (at >= 0) index.cities[at] = entry; else index.cities.push(entry);
    } catch (e) {
     cityErr[city] = String(e.message || e).slice(0, 200);
     log.push(`${city}: not built — ${cityErr[city]}`);
    }
+  }
+  if (acc) {
+    if (cityErr[acc.city]) throw new Error(cityErr[acc.city]);
+    for (const st of snapshots) acc.snapshots.push(st);
+    for (const m of hoodFills) acc.hoodFills.push(m);
+    for (const m of moves) acc.moves.push(m);
+    acc.read += all.results.length;
+    acc.dupes += dupes; acc.onDivar += onDivar;
+    return { log };
   }
   try {
     const prevErr = (await env.SITE.get("build:errors", { type: "json" })) || {};
@@ -1710,6 +2107,34 @@ export default {
      * finished pass now starts another. */
     ctx.waitUntil((async () => {
       const today = new Date().toISOString().slice(0, 10);
+      if (new Date(event.scheduledTime || Date.now()).getUTCMinutes() < 15) {
+        try {
+          const st = (await env.SITE.get("data/stats.json", { type: "json" })) || {};
+          const errs = (await env.SITE.get("build:errors", { type: "json" })) || {};
+          const cityRows = await env.DB.prepare(
+            "SELECT city FROM scrape_state WHERE source='divar' GROUP BY city ORDER BY MIN(rowid)").all();
+          const every = cityRows.results.map((r) => r.city);
+          const built = new Map((st.cities || []).map((c) => [c.name, c.built ? Date.parse(c.built) : 0]));
+          const stale = every
+            .filter((c) => Date.now() - (built.get(c) || 0) > 30 * 36e5)
+            .filter((c) => !errs[c] || Date.now() - Date.parse(errs[c].at) > 6 * 36e5)
+            .sort((a, b) => (built.get(a) || 0) - (built.get(b) || 0));
+          let pick = null;
+          for (const c of stale) if (!(await env.SITE.get(`overdue:${c}`))) { pick = c; break; }
+          if (pick) {
+            stale[0] = pick;
+            await env.SITE.put(`overdue:${pick}`, "1", { expirationTtl: 6 * 3600 });
+            const keep = await env.SITE.get("build:index", { type: "json" });
+            const r = await build(env, [], every.indexOf(stale[0]));
+            const after = (await env.SITE.get("build:index", { type: "json" })) || {};
+            await env.SITE.put("build:index", JSON.stringify({ ...after,
+              day: keep && keep.day === today ? keep.day : after.day,
+              next: keep && keep.day === today ? keep.next : 0 }), { expirationTtl: 86400 });
+            console.log(`overdue city rebuilt first: ${stale[0]}\n` + r.log.join("\n"));
+            return;
+          }
+        } catch (e) { console.log("overdue check failed: " + e.message); }
+      }
       let from = 0;
       try {
         const p = await env.SITE.get("build:index", { type: "json" });
@@ -1829,6 +2254,25 @@ export default {
 };
 
 async function auditApi(url, env) {
+  if (url.searchParams.get("full") !== "1") {
+    const st = (await env.SITE.get("data/stats.json", { type: "json" })) || {};
+    const errs = (await env.SITE.get("build:errors", { type: "json" })) || {};
+    const bi = (await env.SITE.get("build:index", { type: "json" })) || {};
+    const cityRows = await env.DB.prepare(
+      "SELECT city FROM scrape_state WHERE source='divar' GROUP BY city ORDER BY MIN(rowid)").all();
+    const shown = new Map((st.cities || []).map((c) => [c.name, c]));
+    const nowMs = Date.now();
+    const by_city = cityRows.results.map(({ city }) => {
+      const c = shown.get(city) || {};
+      const age = c.built ? Math.round((nowMs - Date.parse(c.built)) / 36e5) : null;
+      return { city, apartments: c.n ?? null, ads_read: c.rows ?? null, built: c.built || null,
+               hours_since_built: age, newest_ad: c.newest || null, ...(errs[city] ? { error: errs[city] } : {}) };
+    });
+    const stale = by_city.filter((c) => c.hours_since_built == null || c.hours_since_built > 36).map((c) => c.city);
+    return json({ at: new Date().toISOString(), cities: by_city.length, stale_over_36h: stale,
+                  build_errors: errs, build_position: { day: bi.day, next: bi.next, lastError: bi.lastError || null },
+                  by_city });
+  }
   const ck = "audit:v2";
   if (url.searchParams.get("fresh") !== "1") {
     const hit = await env.SITE.get(ck);

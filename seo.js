@@ -224,7 +224,11 @@ export default {
       const day = (d) => new Date(Date.now() - d * 864e5).toISOString().slice(0, 10);
       const iran = {};
       for (const d of [0, 1, 2]) iran[day(d)] = await env.SITE.get(`beacon:${day(d)}`, { type: "json" });
+      const errs = (await env.SITE.get("build:errors", { type: "json" })) || {};
+      const stale = (st.cities || []).filter((c) => !c.built || Date.now() - Date.parse(c.built) > 36 * 36e5).map((c) => c.name);
       return new Response(JSON.stringify({
+        ok: !stale.length && !Object.keys(errs).length,
+        cities_not_rebuilt_36h: stale, build_errors: errs,
         stats_generated: st.generated, cities: (st.cities || []).length, tehran_ads: t.n,
         tehran_built: t.built, tehran_newest_ad: t.newest,
         build: { day: bi.day, next: bi.next, started: bi.started, startedAt: bi.startedAt, lastError: bi.lastError },
