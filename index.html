@@ -548,6 +548,7 @@ function drawInsights(){
   const cands = [];
   const mc = monthlyChange();
   for (const [hood, arr] of Object.entries(hm)) {
+    if (!hood || hood === 'نامشخص') continue;
     const a = (arr || []).filter(x => x[0] >= collectStart() && x[2] > 0 && x[1] >= 30);
     let p, q;
     if (mc) { p = a.find(x => x[0] === mc.from); q = a.find(x => x[0] === mc.to); }
@@ -573,7 +574,7 @@ function drawInsights(){
         m: 'تعداد آگهی‌هایی که در هر ماه روی سایت‌ها بوده‌اند' });
     }
   }
-  const hs = allHoodStats().filter(r => r.n >= HOOD_FEW && r.med > 0).sort((x, y) => x.med - y.med);
+  const hs = allHoodStats().filter(r => r.hood && r.hood !== 'نامشخص' && r.n >= HOOD_FEW && r.med > 0).sort((x, y) => x.med - y.med);
   if (hs.length >= 2) {
     const lo = hs[0], hi = hs[hs.length - 1];
     items.push({ t: 'گران‌ترین محله', c: '#C2410C', i: '<path d="M12 19V5M6 11l6-6 6 6"/>',
